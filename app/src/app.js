@@ -1002,13 +1002,8 @@ async function exportPick() {
       const name = profile.name && profile.name !== profile.slot ? profile.name : profile.slot;
       main.append(text('span', slotLabel(profile.slot, profile.name), 'p-name'), text('span', '', 'p-counts'));
       label.append(input, check, main);
-      const sel = { browser: b.browser, display: b.display, slot: profile.slot, name };
-      input.addEventListener('change', () => task(async () => {
-        exportSel = sel;
-        sel.counts = await exportCountsFor(b.browser, profile.slot);
-        main.querySelector('.p-counts').textContent = countsLine(sel.counts);
-        $('export-continue').disabled = !(exportSel && exportFolder);
-      }));
+      const sel = { browser: b.browser, display: b.display, slot: profile.slot, name, countsEl: main.querySelector('.p-counts') };
+      input.addEventListener('change', () => task(() => selectExportProfile(sel)));
       if (!first) first = { input, sel };
       card.append(label);
     }
@@ -1020,8 +1015,15 @@ async function exportPick() {
     if (folder) exportFolder = { path: folder.path, label: folder.label };
   }
   renderExportFolder();
-  if (first) { first.input.checked = true; first.input.dispatchEvent(new Event('change')); }
+  if (first) { first.input.checked = true; await selectExportProfile(first.sel); }
   show('file-export'); fileState('file-export', 'pick');
+}
+
+async function selectExportProfile(sel) {
+  exportSel = sel;
+  if (!sel.counts) sel.counts = await exportCountsFor(sel.browser, sel.slot);
+  if (sel.countsEl) sel.countsEl.textContent = countsLine(sel.counts);
+  $('export-continue').disabled = !(exportSel && exportFolder);
 }
 
 function renderExportFolder() {
