@@ -121,7 +121,7 @@ test('about links show icons with labels', async ({ page }) => {
 
 test('welcome primary description has readable contrast', async ({ page }) => {
   await page.goto('/');
-  const sub = page.locator('#start-cross .choice-sub');
+  const sub = page.locator('#start-cross .label small');
   const contrast = await sub.evaluate(el => {
     const s = getComputedStyle(el);
     const parse = c => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateKinds, kindSummaryText, reportLines, skipLines, formatAttentionLine, slotLabel, sourceProfileTitle, localProfileId, needsProfilePick, preselectedSlot } from '../src/model.js';
+import { aggregateKinds, kindSummaryText, reportLines, skipLines, formatAttentionLine, slotLabel, sourceProfileTitle, localProfileId, needsProfilePick, preselectedSlot, moveitFileName, joinDisplayPath, placeMatchesChoice, folderMismatchLine, isWrongPasswordError } from '../src/model.js';
 
 test('kind summary names all data or a partial count', () => {
   assert.equal(kindSummaryText(5), 'All data');
@@ -107,4 +107,37 @@ test('local lines name unreadable, refused and conflict outcomes', () => {
   assert(lines.some(l => /could not be read and were kept untouched/.test(l)), lines.join(' | '));
   assert(lines.some(l => /was refused in Google Chrome and did not land/.test(l)), lines.join(' | '));
   assert(lines.some(l => /Bookmarks could not be merged/.test(l)), lines.join(' | '));
+});
+
+test('a .moveit file is named for its profile and browser', () => {
+  assert.equal(moveitFileName('Work', 'Brave'), 'work-brave.moveit');
+  assert.equal(moveitFileName('Profile 1', 'Google Chrome'), 'profile-1-google-chrome.moveit');
+  assert.equal(moveitFileName('Default', 'Brave'), 'default-brave.moveit');
+});
+
+test('display path joins folder and file name once', () => {
+  assert.equal(joinDisplayPath('/mnt/install/moveit-box', 'work-brave.moveit'), '/mnt/install/moveit-box/work-brave.moveit');
+  assert.equal(joinDisplayPath('/mnt/install/moveit-box/', 'work-brave.moveit'), '/mnt/install/moveit-box/work-brave.moveit');
+});
+
+test('a pipe place must be the chosen folder or its Move It subfolder', () => {
+  assert.equal(placeMatchesChoice('/mnt/install/moveit-box/Move It', '/mnt/install/moveit-box'), true);
+  assert.equal(placeMatchesChoice('/mnt/install/moveit-box', '/mnt/install/moveit-box'), true);
+  assert.equal(placeMatchesChoice('/home/user/Downloads/brave/1', '/mnt/install/moveit-box'), false);
+  assert.equal(placeMatchesChoice('', '/mnt/install/moveit-box'), false);
+  assert.equal(placeMatchesChoice('/mnt/install/moveit-box/Move It', ''), false);
+});
+
+test('the folder mismatch line names both folders and says nothing moved', () => {
+  const line = folderMismatchLine('/home/user/Downloads/brave/1', '/mnt/install/moveit-box');
+  assert.match(line, /could not use the folder you chose \(\/mnt\/install\/moveit-box\)/);
+  assert.match(line, /Downloads\/brave\/1/);
+  assert.match(line, /nothing was moved/);
+});
+
+test('only a password refusal reads as a wrong password', () => {
+  assert.equal(isWrongPasswordError(new Error('That password does not open this file')), true);
+  assert.equal(isWrongPasswordError('wrong password'), true);
+  assert.equal(isWrongPasswordError(new Error('Brave is open; close it completely and try again')), false);
+  assert.equal(isWrongPasswordError(null), false);
 });
