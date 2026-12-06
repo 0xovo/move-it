@@ -181,3 +181,52 @@ export function skipLines(report) {
   }
   return lines;
 }
+
+/** The slug one name contributes to a .moveit file name: lowercased, every
+ * run of non letters/digits becomes one dash, no leading or trailing dash. */
+export function fileNameSlug(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/** The file name an export lands under: <profile>-<browser>.moveit. */
+export function moveitFileName(profileName, browserName) {
+  const parts = [fileNameSlug(profileName), fileNameSlug(browserName)].filter(Boolean);
+  return `${parts.join('-') || 'profile'}.moveit`;
+}
+
+/** Join a folder and a file name for display, without doubling the slash. */
+export function joinDisplayPath(folder, name) {
+  const f = String(folder || '');
+  return f.endsWith('/') ? f + name : `${f}/${name}`;
+}
+
+const normPath = p => String(p || '').replace(/\/+$/, '');
+
+/** Whether the place a pipe actually landed in is the folder the person
+ * chose. A folder pipe works in its own "Move It" subfolder of the chosen
+ * folder, and a git pipe works in the clone itself; anything else means the
+ * chosen folder was not applied and the move must stop, not reroute. */
+export function placeMatchesChoice(place, chosen) {
+  if (!place || !chosen) return false;
+  const p = normPath(place), c = normPath(chosen);
+  return p === c || p === `${c}/Move It`;
+}
+
+/** The plain line that stops a move when the chosen folder was not applied. */
+export function folderMismatchLine(place, chosen) {
+  return `Move It could not use the folder you chose (${chosen}). It would have used ${place} instead, so nothing was moved. Choose the folder again.`;
+}
+
+/** Whether an import failure reads as a wrong password. The core's refusal
+ * for a sealed file that will not open names the password; anything else is
+ * a different failure and must not be dressed up as one. */
+export function isWrongPasswordError(error) {
+  return /password/i.test(String(error?.message || error || ''));
+}
+
+/** The sealed date line the import identity card shows. */
+export function sealedDateText(unixSeconds) {
+  const n = Number(unixSeconds || 0);
+  if (!n) return '';
+  return new Date(n * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}

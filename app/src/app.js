@@ -1,4 +1,4 @@
-import { kindDefs, aggregateKinds, kindSummaryText, reportLines, skipLines, formatAttentionLine, slotLabel, sourceProfileTitle, localProfileId, needsProfilePick, preselectedSlot } from './model.js';
+import { kindDefs, aggregateKinds, kindSummaryText, reportLines, skipLines, formatAttentionLine, slotLabel, sourceProfileTitle, localProfileId, needsProfilePick, preselectedSlot, moveitFileName, joinDisplayPath, placeMatchesChoice, folderMismatchLine, isWrongPasswordError, sealedDateText } from './model.js';
 import { updateNoticeText, updatePrimaryLabel, shouldShowUpdateNotice, GITHUB_RELEASE } from './update.js';
 
 const $ = id => document.getElementById(id);
@@ -183,7 +183,7 @@ function renderPipeOption(candidate, list) {
   button.type = 'button'; button.setAttribute('role', 'radio'); button.setAttribute('aria-checked', 'false');
   const hint = candidate.cloud
     ? (candidate.connected ? 'Connected to Move It' : 'Sign in, in your browser')
-    : (candidate.path ? 'Found on this computer' : 'Choose a folder');
+    : (candidate.path ? 'Found on this computer' : candidate.kind === 'folder' ? 'Keeps syncing through this folder' : 'Choose a folder');
   const label = text('span', '', 'label');
   label.append(text('b', candidate.label), text('small', candidate.hint || hint));
   button.append(label, text('span', '', 'dot'));
@@ -737,6 +737,9 @@ function buildAboutLinks() {
 
 on('start-cross', home);
 $('start-local').addEventListener('click', () => task(localPick));
+on('start-file-export', exportPick);
+on('start-file-import', () => pickImportFile());
+on('pipe-to-file', exportPick);
 on('about-home', home);
 on('about-link', async () => { buildAboutLinks(); show('about'); });
 $('home-link').addEventListener('click', () => { if (signInWaiting) { void cancelActiveSignIn(() => task(home)); return; } task(home); });
@@ -805,6 +808,7 @@ async function usePipe() {
   try {
     const result = await call('use_pipe', { path: selectedPipe.path, expectedKind: selectedPipe.kind });
     if (selectedPipe.kind === 'git' && result.kind !== 'git') { notice('This folder is not a git clone. Choose an existing clone.', true); return; }
+    if (selectedPipe.path && !placeMatchesChoice(result.place, selectedPipe.path)) { notice(folderMismatchLine(result.place, selectedPipe.path), true); return; }
     startInfo.pipeSet = true;
     storageName = storageLabelFromKind(result.kind || selectedPipe.kind);
     if (afterPipe === 'pair' || afterPipe === 'enter-code') await pairing(afterPipe === 'enter-code'); else await preview(true);
@@ -895,7 +899,7 @@ async function boot() {
   try {
     const version = await api.app.getVersion();
     for (const el of document.querySelectorAll('[data-version]')) el.textContent = `Move It v${version}`;
-    await api.event.listen('move-progress', ({ payload }) => { loaders.get('moving')?.setProgress(payload.frac); $('moving-line').textContent = payload.line; refreshUpdateNotice(); });
+    await api.event.listen('move-progress', ({ payload }) => { loaders.get('moving')?.setProgress(payload.frac); $('moving-line').textContent = payload.line; if (!$('file-import').hidden) $('import-bringing-line').textContent = payload.line; if (!$('file-export').hidden) $('export-sealing-line').textContent = payload.line; refreshUpdateNotice(); });
     await api.event.listen('update-available', ({ payload }) => { pendingUpdate = payload; refreshUpdateNotice(); });
     const ctx = await call('updater_context');
     packageManaged = !!ctx.packageManaged; githubUrl = ctx.githubUrl || GITHUB_RELEASE;
@@ -903,6 +907,9 @@ async function boot() {
     new MutationObserver(() => refreshUpdateNotice()).observe($('moving'), { attributes: true, attributeFilter: ['hidden'] });
     startInfo = await call('welcome_start');
     if (startInfo.pipeKind) storageName = storageLabelFromKind(startInfo.pipeKind);
+    await api.event.listen('open-moveit-file', ({ payload }) => { if (payload) void task(() => importFound(payload)); });
+    const openedFile = await call('opened_moveit_file').catch(() => null);
+    if (openedFile) { await importFound(openedFile); return; }
     if (startInfo.paired || startInfo.pipeSet) await home();
     else show('welcome');
   } catch (error) {
@@ -938,3 +945,260 @@ $('kinds-all-apply').addEventListener('click', () => {
   $('kinds-all-dialog').close();
   task(() => preview());
 });
+
+// ---------- file mode: Move it to a file / Open a Move It file ----------
+
+let exportSel = null; // { browser, display, slot, name, counts }
+let exportFolder = null; // { path, label }
+let exportResult = null;
+let importSel = null; // { path, info, target, targetDisplay }
+
+function fileState(sectionId, name) {
+  for (const el of document.querySelectorAll(`#${sectionId} [data-file-state]`)) {
+    el.hidden = el.dataset.fileState !== name;
+  }
+}
+
+function row(iconText, bold, rest) {
+  const r = text('div', '', 'row');
+  if (iconText) r.append(text('span', iconText, 'row-icon'));
+  r.append(text('b', bold), text('span', rest || ''));
+  return r;
+}
+
+function countsLine(c) {
+  if (!c) return '';
+  const n = v => Number(v || 0).toLocaleString();
+  return `${n(c.logins)} logins and cookies \u00b7 ${n(c.passwords)} passwords \u00b7 ${n(c.bookmarks)} bookmarks \u00b7 ${n(c.history)} history items`;
+}
+
+async function exportCountsFor(browser, slot) {
+  const browsers = await call('local_browsers');
+  const other = browsers.find(b => b.browser !== browser);
+  if (!other) return null;
+  try {
+    const lp = await call('local_preview', { source: browser, target: other.browser, sourceSlot: slot, targetSlot: 'Default' });
+    return { logins: lp.logins, passwords: lp.passwords, cookies: lp.cookies, extensions: lp.extensions, bookmarks: lp.bookmarks, history: lp.history };
+  } catch { return null; }
+}
+
+async function exportPick() {
+  local = false;
+  exportSel = null; exportResult = null;
+  $('export-password').value = '';
+  const byBrowser = await call('local_profiles');
+  const wrap = $('export-profiles'); wrap.replaceChildren();
+  let first = null;
+  for (const b of byBrowser || []) {
+    if (!b.profiles?.length) continue;
+    wrap.append(text('p', b.display, 'group-label'));
+    const card = text('div', '', 'card rows');
+    for (const profile of b.profiles) {
+      const label = text('label', '', 'profile');
+      const input = document.createElement('input');
+      input.type = 'radio'; input.name = 'export-profile';
+      const check = text('span', '', 'check');
+      const main = text('span', '', 'p-main');
+      const name = profile.name && profile.name !== profile.slot ? profile.name : profile.slot;
+      main.append(text('span', slotLabel(profile.slot, profile.name), 'p-name'), text('span', '', 'p-counts'));
+      label.append(input, check, main);
+      const sel = { browser: b.browser, display: b.display, slot: profile.slot, name };
+      input.addEventListener('change', () => task(async () => {
+        exportSel = sel;
+        sel.counts = await exportCountsFor(b.browser, profile.slot);
+        main.querySelector('.p-counts').textContent = countsLine(sel.counts);
+        $('export-continue').disabled = !(exportSel && exportFolder);
+      }));
+      if (!first) first = { input, sel };
+      card.append(label);
+    }
+    wrap.append(card);
+  }
+  if (!exportFolder) {
+    const candidates = await call('pipe_candidates').catch(() => []);
+    const folder = (candidates || []).find(c => c.kind === 'folder' && c.path);
+    if (folder) exportFolder = { path: folder.path, label: folder.label };
+  }
+  renderExportFolder();
+  if (first) { first.input.checked = true; first.input.dispatchEvent(new Event('change')); }
+  show('file-export'); fileState('file-export', 'pick');
+}
+
+function renderExportFolder() {
+  $('export-folder-name').textContent = exportFolder ? exportFolder.label : 'Choose a folder';
+  $('export-folder-path').textContent = exportFolder ? exportFolder.path : 'No folder chosen yet';
+  $('export-continue').disabled = !(exportSel && exportFolder);
+}
+
+on('export-folder', async () => {
+  const picked = await call('pick_folder');
+  if (!picked) return;
+  exportFolder = { path: picked, label: picked.split('/').filter(Boolean).pop() || picked };
+  renderExportFolder();
+});
+
+on('export-continue', async () => {
+  if (!exportSel || !exportFolder) return;
+  $('export-password-sub').textContent = `Choose a password for this file. It seals ${exportSel.name} before the file is made.`;
+  show('file-export'); fileState('file-export', 'password');
+  $('export-password').focus();
+});
+
+$('export-password').addEventListener('input', () => { $('export-password-continue').disabled = !$('export-password').value; });
+
+on('export-password-continue', async () => {
+  if (!exportSel || !exportFolder || !$('export-password').value) return;
+  const fileName = moveitFileName(exportSel.name, exportSel.display);
+  $('export-confirm-sub').textContent = `Move It seals ${exportSel.name} from ${exportSel.display} into exactly this file:`;
+  const dest = $('export-dest'); dest.replaceChildren(
+    row('', fileName, 'one sealed file'),
+    row('', exportFolder.path, `in ${exportFolder.label}`),
+  );
+  dest.append(text('p', joinDisplayPath(exportFolder.path, fileName), 'hint'));
+  const counts = $('export-counts'); counts.replaceChildren();
+  const c = exportSel.counts;
+  if (c) {
+    const n = v => Number(v || 0).toLocaleString();
+    counts.append(
+      row('', n(Number(c.logins || 0) + Number(c.cookies || 0)), 'logins and cookies'),
+      row('', n(c.extensions), 'extensions'),
+      row('', n(c.bookmarks), 'bookmarks'),
+      row('', n(c.history), 'history items'),
+    );
+  }
+  show('file-export'); fileState('file-export', 'confirm');
+});
+
+on('export-seal', async () => {
+  if (!exportSel || !exportFolder) return;
+  show('file-export'); fileState('file-export', 'sealing');
+  $('export-sealing-note').textContent = `Keep ${exportSel.display} closed for a moment.`;
+  $('export-sealing-line').textContent = 'Getting started';
+  try {
+    exportResult = await call('export_moveit_file', {
+      browser: exportSel.browser, slot: exportSel.slot, folder: exportFolder.path, password: $('export-password').value,
+    });
+  } catch (error) {
+    // A folder that cannot be applied stops the seal here, on screen.
+    // The file is never quietly written anywhere else.
+    fileState('file-export', 'confirm');
+    notice(String(error), true);
+    return;
+  }
+  const done = $('export-done-card'); done.replaceChildren(
+    row('', exportResult.fileName, exportResult.sizeBytes ? `${(Number(exportResult.sizeBytes) / 1e6).toFixed(1)} MB` : 'one sealed file'),
+    row('', exportResult.folder, `in ${exportFolder.label}`),
+  );
+  fileState('file-export', 'done');
+});
+
+on('export-show-file', async () => {
+  if (exportResult?.folder) await call('reveal_file', { path: exportResult.folder });
+});
+on('export-done-button', home);
+
+async function pickImportFile() {
+  const picked = await call('pick_moveit_file');
+  if (!picked) return;
+  await importFound(picked);
+}
+
+async function importFound(path) {
+  local = false;
+  const info = await call('inspect_moveit_file', { path });
+  importSel = { path, info, target: null, targetDisplay: null };
+  $('import-password').value = '';
+  $('import-password-error').hidden = true;
+  const card = $('import-identity'); card.replaceChildren();
+  const fileName = String(path).split('/').pop() || 'the file you opened';
+  const n = v => Number(v || 0).toLocaleString();
+  card.append(
+    row('', fileName, 'the file you opened'),
+    row('', info.profileName, 'the profile inside'),
+    row('', info.browserDisplay || info.browser, 'its browser'),
+    row('', sealedDateText(info.sealedAtUnix), 'when it was sealed'),
+    row('', `${n(info.logins)} logins and cookies`, `${n(info.passwords)} passwords, ${n(info.extensions)} extensions, ${n(info.bookmarks)} bookmarks, ${n(info.history)} history items`),
+  );
+  $('import-password-sub').innerHTML = '';
+  $('import-password-sub').append(text('b', fileName), document.createTextNode(' is sealed. Type the password that was set when this file was made.'));
+  const targets = $('import-targets'); targets.replaceChildren();
+  const browsers = await call('local_browsers');
+  let firstBtn = null;
+  for (const b of browsers) {
+    const btn = text('button', '', 'option');
+    btn.type = 'button'; btn.setAttribute('role', 'radio'); btn.setAttribute('aria-checked', 'false');
+    const label = text('span', '', 'label');
+    label.append(text('b', b.display), text('small', `Lands as a new profile named ${info.profileName}`));
+    btn.append(label, text('span', '', 'dot'));
+    btn.addEventListener('click', () => {
+      importSel.target = b.browser; importSel.targetDisplay = b.display;
+      for (const o of targets.querySelectorAll('[role="radio"]')) o.setAttribute('aria-checked', String(o === btn));
+      $('import-continue').disabled = false;
+    });
+    if (!firstBtn) firstBtn = btn;
+    targets.append(btn);
+  }
+  $('import-continue').disabled = true;
+  if (firstBtn) firstBtn.click();
+  show('file-import'); fileState('file-import', 'found');
+}
+
+on('import-continue', async () => {
+  if (!importSel?.target) return;
+  show('file-import'); fileState('file-import', 'password');
+  $('import-password').focus();
+});
+
+$('import-password').addEventListener('input', () => {
+  $('import-unlock').disabled = !$('import-password').value;
+  $('import-password-error').hidden = true;
+});
+
+on('import-unlock', async () => {
+  if (!importSel || !$('import-password').value) return;
+  const info = importSel.info;
+  const card = $('import-confirm-card'); card.replaceChildren(
+    row('', `${info.profileName}, from ${info.browserDisplay || info.browser}`, `in ${String(importSel.path).split('/').pop()}`),
+    row('', `${importSel.targetDisplay} on this computer`, `as a new profile named ${info.profileName}`),
+  );
+  $('import-backup-note').textContent = `Move It backs up ${importSel.targetDisplay} first. You can undo.`;
+  show('file-import'); fileState('file-import', 'confirm');
+});
+
+async function bringIn() {
+  if (!importSel) return;
+  show('file-import'); fileState('file-import', 'bringing');
+  $('import-bringing-line').textContent = `Opening ${String(importSel.path).split('/').pop()}`;
+  $('import-bringing-note').textContent = `Keep ${importSel.targetDisplay} closed for a moment.`;
+  try {
+    await call('import_moveit_file', { path: importSel.path, password: $('import-password').value, targetBrowser: importSel.target });
+  } catch (error) {
+    if (isWrongPasswordError(error)) {
+      fileState('file-import', 'password');
+      $('import-password-error').hidden = false;
+      $('import-password').select();
+      return;
+    }
+    if (showEngineBlock(error, bringIn)) return;
+    fileState('file-import', 'confirm');
+    notice(String(error), true);
+    return;
+  }
+  $('import-done-sub').textContent = `${importSel.targetDisplay} has a new profile, ${importSel.info.profileName}, with everything from the file.`;
+  fileState('file-import', 'done');
+}
+on('import-bring', bringIn);
+on('import-done-button', home);
+
+// One back implementation for every screen that has one: a .btn-back
+// button whose data-back names where it goes.
+const backTargets = {
+  welcome: () => show('welcome'),
+  'export-pick': () => fileState('file-export', 'pick'),
+  'export-password': () => fileState('file-export', 'password'),
+  'import-found': () => fileState('file-import', 'found'),
+  'import-password': () => fileState('file-import', 'password'),
+};
+for (const btn of document.querySelectorAll('.btn-back')) {
+  btn.addEventListener('click', () => task(async () => { await backTargets[btn.dataset.back]?.(); }));
+}

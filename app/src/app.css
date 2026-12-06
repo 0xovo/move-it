@@ -16,11 +16,6 @@ body { display: flex; justify-content: center; }
 .error { color: var(--bad); background: var(--bad-soft); }
 .option { text-align: left; width: 100%; }
 .option .label { overflow-wrap: anywhere; }
-.choice-stack { display: grid; gap: 10px; margin-top: 18px; }
-.choice { flex-direction: column; align-items: flex-start !important; height: auto !important; min-height: 54px; padding: 14px 16px !important; text-align: left; }
-.choice-title { font-size: 16px; font-weight: 800; display: block; width: 100%; }
-.choice-sub { font-size: 13px; font-weight: 600; color: var(--muted); display: block; margin-top: 4px; width: 100%; }
-.btn-primary.choice .choice-sub { color: #d9d4c8; }
 .home-actions { display: grid; gap: 8px; margin-top: 14px; }
 .home-actions .btn-quiet { height: 46px; font-size: 15px; }
 .home-primary { margin-top: 16px; }
@@ -114,3 +109,12 @@ dialog::backdrop { background: #1f1d1a80; }
 #kinds-all { width: auto; flex: none; min-height: 36px; padding: 6px 12px; font-size: 13px; }
 #kinds-all-list { margin: 12px 0; }
 .profiles-head { margin: 16px 0 8px; } .profiles-head .section-title { margin: 0; } #kinds-all { min-height: 44px; border-radius: 999px; }
+
+/* file mode: one shared back button, the plain password field, tight rows */
+.btn-back { flex: none; }
+.password-input { width: 100%; height: 60px; margin-top: 10px; padding: 0 16px; border: 2px solid var(--line-strong); border-radius: var(--r-card); background: var(--surface); color: var(--text); font: 700 17px/1 var(--font); outline: none; box-sizing: border-box; }
+.password-input::placeholder { color: var(--faint); }
+.password-input:focus { border-color: var(--ink); box-shadow: 0 0 0 4px rgba(31, 29, 26, .08); }
+.password-error { color: var(--warn); }
+#file-export .row, #file-import .row { padding-top: 7px; padding-bottom: 7px; overflow-wrap: anywhere; }
+#welcome .stage.short { flex: 0 0 120px; min-height: 120px; max-height: 150px; }
