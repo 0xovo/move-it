@@ -135,6 +135,22 @@ test('the folder mismatch line names both folders and says nothing moved', () =>
   assert.match(line, /nothing was moved/);
 });
 
+test('windows places match their chosen folder (attack P2 regression)', () => {
+  assert.equal(placeMatchesChoice('C:\\Users\\feras\\Sync\\Move It', 'C:\\Users\\feras\\Sync'), true);
+  assert.equal(placeMatchesChoice('C:\\Users\\feras\\Sync\\Move It', 'C:\\Users\\feras\\Sync\\'), true);
+  assert.equal(placeMatchesChoice('C:\\Users\\feras\\clone', 'C:\\Users\\feras\\clone'), true);
+  assert.equal(placeMatchesChoice('/home/x/Sync/Move It/', '/home/x/Sync/'), true);
+  assert.equal(placeMatchesChoice('C:\\Users\\feras\\Other\\Move It', 'C:\\Users\\feras\\Sync'), false);
+});
+
+test('display path and file name follow the rust slug and separator rules', () => {
+  assert.equal(joinDisplayPath('C:\\Users\\feras\\Sync', 'work-brave.moveit'), 'C:\\Users\\feras\\Sync\\work-brave.moveit');
+  assert.equal(joinDisplayPath('C:\\Users\\feras\\Sync\\', 'work-brave.moveit'), 'C:\\Users\\feras\\Sync\\work-brave.moveit');
+  // JS slug is ASCII-only, exactly like the Rust slug: Café names caf-.
+  assert.equal(moveitFileName('Café', 'Brave'), 'caf-brave.moveit');
+  assert.equal(moveitFileName('x'.repeat(5000), 'Brave'), `${'x'.repeat(64)}-brave.moveit`);
+});
+
 test('only a password refusal reads as a wrong password', () => {
   assert.equal(isWrongPasswordError(new Error('That password does not open this file')), true);
   assert.equal(isWrongPasswordError('wrong password'), true);

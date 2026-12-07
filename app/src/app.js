@@ -1095,7 +1095,7 @@ on('export-seal', async () => {
 });
 
 on('export-show-file', async () => {
-  if (exportResult?.folder) await call('reveal_file', { path: exportResult.folder });
+  if (exportResult?.path) await call('reveal_file', { path: exportResult.path });
 });
 on('export-done-button', home);
 

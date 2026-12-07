@@ -185,7 +185,7 @@ export function skipLines(report) {
 /** The slug one name contributes to a .moveit file name: lowercased, every
  * run of non letters/digits becomes one dash, no leading or trailing dash. */
 export function fileNameSlug(value) {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/g, '');
 }
 
 /** The file name an export lands under: <profile>-<browser>.moveit. */
@@ -194,13 +194,17 @@ export function moveitFileName(profileName, browserName) {
   return `${parts.join('-') || 'profile'}.moveit`;
 }
 
-/** Join a folder and a file name for display, without doubling the slash. */
+/** Join a folder and a file name for display, without doubling the slash.
+ * Uses the separator already present in the folder path: a Windows path
+ * (backslashes) is joined with a backslash, anything else with a slash. */
 export function joinDisplayPath(folder, name) {
   const f = String(folder || '');
-  return f.endsWith('/') ? f + name : `${f}/${name}`;
+  if (f.endsWith('/') || f.endsWith('\\')) return f + name;
+  const sep = f.includes('\\') ? '\\' : '/';
+  return `${f}${sep}${name}`;
 }
 
-const normPath = p => String(p || '').replace(/\/+$/, '');
+const normPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
 
 /** Whether the place a pipe actually landed in is the folder the person
  * chose. A folder pipe works in its own "Move It" subfolder of the chosen

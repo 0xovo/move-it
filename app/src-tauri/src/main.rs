@@ -277,10 +277,17 @@ async fn pick_moveit_file(handle: tauri::AppHandle) -> Result<Option<PathBuf>, S
 
 #[tauri::command]
 fn reveal_file(path: PathBuf) -> Result<(), String> {
-    if !path.is_dir() {
-        return Err("That folder is not there anymore.".into());
+    // The caller passes the exported FILE path, never a folder to open
+    // directly: verify it is an existing file and open its parent folder.
+    // Anything else (a directory, a missing path) is refused, so the
+    // frontend cannot use this command to open arbitrary directories.
+    if !path.is_file() {
+        return Err("That file is not there anymore.".into());
     }
-    open::that(&path).map_err(|_| "Could not open the folder.".to_string())
+    let Some(parent) = path.parent() else {
+        return Err("That file has no folder to show.".into());
+    };
+    open::that(parent).map_err(|_| "Could not open the folder.".to_string())
 }
 
 fn moveit_arg(args: &[String]) -> Option<PathBuf> {
