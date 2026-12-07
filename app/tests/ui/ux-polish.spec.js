@@ -119,7 +119,7 @@ test('about links show icons with labels', async ({ page }) => {
   }
 });
 
-test('welcome primary description has readable contrast', async ({ page }) => {
+test('welcome option description has readable contrast', async ({ page }) => {
   await page.goto('/');
   const sub = page.locator('#start-cross .label small');
   const contrast = await sub.evaluate(el => {
@@ -133,7 +133,7 @@ test('welcome primary description has readable contrast', async ({ page }) => {
       return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
     };
     const fg = lum(parse(s.color));
-    const bg = lum(parse(getComputedStyle(el.closest('.btn-primary')).backgroundColor));
+    const bg = lum(parse(getComputedStyle(el.closest('.option')).backgroundColor));
     const hi = Math.max(fg, bg);
     const lo = Math.min(fg, bg);
     return (hi + 0.05) / (lo + 0.05);
