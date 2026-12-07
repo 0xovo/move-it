@@ -278,10 +278,16 @@ async fn pick_moveit_file(handle: tauri::AppHandle) -> Result<Option<PathBuf>, S
 #[tauri::command]
 fn reveal_file(path: PathBuf) -> Result<(), String> {
     // The caller passes the exported FILE path, never a folder to open
-    // directly: verify it is an existing file and open its parent folder.
-    // Anything else (a directory, a missing path) is refused, so the
-    // frontend cannot use this command to open arbitrary directories.
-    if !path.is_file() {
+    // directly: verify it is an existing regular file whose extension is
+    // .moveit (case-insensitive) and open its parent folder. Anything
+    // else (a directory, a missing path, any other file) is refused, so
+    // the frontend cannot use this command to open arbitrary directories
+    // or reveal arbitrary files.
+    let is_moveit = path
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("moveit"))
+        .unwrap_or(false);
+    if !is_moveit || !path.is_file() {
         return Err("That file is not there anymore.".into());
     }
     let Some(parent) = path.parent() else {
@@ -739,6 +745,28 @@ mod sign_in_wait {
         }
         assert!(loopback.lock().unwrap().is_some(), "newer begin keeps loopback");
         assert!(cancel.load(Ordering::Acquire), "newer begin keeps cancel");
+    }
+}
+
+#[cfg(test)]
+mod reveal_guard {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn reveal_refuses_anything_but_an_existing_moveit_file() {
+        // Regression (attack pass 2, P3): reveal_file accepted any
+        // existing file. Only refusal cases are exercised here; the
+        // accepted case opens a real folder on the desktop.
+        let dir = tempdir().unwrap();
+        let other = dir.path().join("notes.txt");
+        std::fs::write(&other, b"x").unwrap();
+        assert!(reveal_file(other).is_err(), "a non-.moveit file must refuse");
+        let missing = dir.path().join("gone.moveit");
+        assert!(reveal_file(missing).is_err(), "a missing .moveit file must refuse");
+        let folder = dir.path().join("fake.moveit");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(reveal_file(folder).is_err(), "a directory named .moveit must refuse");
     }
 }
 
