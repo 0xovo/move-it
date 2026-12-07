@@ -8,6 +8,7 @@ pub mod cookies;
 pub mod engine;
 pub mod extinstall;
 pub mod extstate;
+pub mod filepkg;
 pub mod history;
 pub mod keychain;
 pub mod localstorage;
