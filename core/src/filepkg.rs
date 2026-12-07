@@ -22,7 +22,7 @@
 
 use std::collections::BTreeSet;
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload as AeadPayload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -217,6 +217,21 @@ fn payload_identity(payload: &Payload) -> Result<(String, String)> {
     Ok((profile.to_string(), browser.to_lowercase()))
 }
 
+/// The associated data binding the plain header into the password
+/// wrap: profile, browser, sealed_at and counts, as one JSON object.
+/// Any edit to those header fields after sealing makes the unwrap
+/// refuse exactly like a wrong password, while `read_header` can
+/// still read the plain header before any password is given.
+fn header_aad(profile: &str, browser: &str, sealed_at: u64, counts: &FileCounts) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "profile": profile,
+        "browser": browser,
+        "sealed_at": sealed_at,
+        "counts": counts,
+    }))
+    .unwrap_or_default()
+}
+
 /// Seal a payload into .moveit package bytes under `password`, at the shipped
 /// Argon2id cost (the pairing cost).
 pub fn seal_package(payload: &Payload, password: &str) -> Result<Vec<u8>> {
@@ -244,11 +259,14 @@ fn seal_package_with_cost(
     let sealed_box = crate::sealed::seal(payload, &file_key)?;
     let salt = random::<SALT_LEN>()?;
     let wrap_nonce = random::<NONCE_LEN>()?;
+    let sealed_at = now_secs();
+    let counts = counts_of(payload);
+    let aad = header_aad(&profile, &browser, sealed_at, &counts);
     let stretched = pairing::stretch_secret(password.as_bytes(), &salt, m_kib, t)?;
     let wrapped = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&stretched))
         .encrypt(
             Nonce::from_slice(&wrap_nonce),
-            file_key.as_bytes().as_slice(),
+            AeadPayload { msg: file_key.as_bytes().as_slice(), aad: &aad },
         )
         .map_err(|_| Error::Io("sealing the file key failed".into()))?;
     let pkg = Package {
@@ -256,8 +274,8 @@ fn seal_package_with_cost(
         v: FORMAT_VERSION,
         profile,
         browser,
-        sealed_at: now_secs(),
-        counts: counts_of(payload),
+        sealed_at,
+        counts,
         salt: B64.encode(salt),
         wrap_nonce: B64.encode(wrap_nonce),
         wrapped_key: B64.encode(wrapped),
@@ -313,8 +331,12 @@ fn open_package_with_cost(
         return Err(Error::Corrupt("the file is damaged".into()));
     }
     let stretched = pairing::stretch_secret(password.as_bytes(), &salt, m_kib, t)?;
+    let aad = header_aad(&pkg.profile, &pkg.browser, pkg.sealed_at, &pkg.counts);
     let key_bytes = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&stretched))
-        .decrypt(Nonce::from_slice(&wrap_nonce), wrapped.as_slice())
+        .decrypt(
+            Nonce::from_slice(&wrap_nonce),
+            AeadPayload { msg: wrapped.as_slice(), aad: &aad },
+        )
         .map_err(|_| Error::WrongKeyOrTampered)?;
     let arr: [u8; 32] = key_bytes
         .as_slice()
@@ -440,10 +462,12 @@ mod tests {
             let mut v: Value = serde_json::from_slice(&bytes).unwrap();
             v[field] = json!("chrome");
             let edited = serde_json::to_vec(&v).unwrap();
-            // The header now lies; the label still parses, the open refuses.
+            // The header now lies; the label still parses, the open refuses
+            // at the unwrap, because the header is bound into it as AAD.
             assert!(read_header(&edited).is_ok());
-            assert!(
-                matches!(open_cheap(&edited, "pw"), Err(Error::Corrupt(_))),
+            assert_eq!(
+                open_cheap(&edited, "pw").unwrap_err(),
+                Error::WrongKeyOrTampered,
                 "flipped {field} must not open"
             );
         }
@@ -509,8 +533,9 @@ mod tests {
         v["counts"] = json!({"cookies": 0, "logins": 0, "passwords": 0, "history": 0, "bookmarks": 0, "extensions": 0});
         let edited = serde_json::to_vec(&v).unwrap();
         assert!(read_header(&edited).is_ok(), "header still parses as a label");
-        assert!(
-            matches!(open_cheap(&edited, "pw"), Err(Error::Corrupt(_))),
+        assert_eq!(
+            open_cheap(&edited, "pw").unwrap_err(),
+            Error::WrongKeyOrTampered,
             "lying counts must not open"
         );
     }
@@ -545,6 +570,22 @@ mod tests {
         let n = file_name(&long, "brave");
         assert!(n.len() <= 255, "oversized name not bounded: {} bytes", n.len());
         assert_eq!(n, format!("{}-brave.moveit", "x".repeat(MAX_SLUG_LEN)));
+    }
+
+    #[test]
+    fn tampered_header_sealed_at_does_not_open() {
+        // Regression (attack pass 3, P3): sealed_at was never checked,
+        // so a backdated file imported and the consent screen showed
+        // the fake date as fact. It is now bound into the wrap as AAD.
+        let bytes = seal_cheap(&payload(), "pw");
+        let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+        v["sealed_at"] = json!(1);
+        let edited = serde_json::to_vec(&v).unwrap();
+        assert_eq!(read_header(&edited).unwrap().sealed_at, 1, "header still reads without a password");
+        assert_eq!(
+            open_cheap(&edited, "pw").unwrap_err(),
+            Error::WrongKeyOrTampered
+        );
     }
 
     #[test]
