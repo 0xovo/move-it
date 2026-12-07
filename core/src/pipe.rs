@@ -269,6 +269,20 @@ impl FolderPipe {
         }
         let place = chosen.join(FOLDER_NAME);
         std::fs::create_dir_all(&place).map_err(|e| Error::Io(e.to_string()))?;
+        // Fail closed at pick time: a folder that exists but cannot be
+        // written (a read-only share, a mount that is not really there) must
+        // stop the move here, with the picked folder named, never surface
+        // later as a box that landed somewhere else or a move that failed
+        // halfway. Probe with a throwaway file, and take it away again.
+        let probe = place.join(format!(".moveit-write-probe-{}", std::process::id()));
+        let probed = std::fs::write(&probe, b"moveit").and_then(|()| std::fs::remove_file(&probe));
+        if let Err(e) = probed {
+            let _ = std::fs::remove_file(&probe);
+            return Err(Error::Refused(format!(
+                "Move It cannot write to the folder you picked ({}): {e}; pick a folder this device can write to",
+                chosen.display()
+            )));
+        }
         Ok(FolderPipe { place })
     }
 }
@@ -449,6 +463,24 @@ mod tests {
     #[test]
     fn folder_must_exist() {
         assert!(FolderPipe::new(Path::new("/nonexistent/moveit-test")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_that_cannot_be_written_is_refused_at_pick_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        // The Move It subfolder already exists (so creating it is a no-op),
+        // but nothing inside it can be written.
+        let place = t.path().join(FOLDER_NAME);
+        std::fs::create_dir(&place).unwrap();
+        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = match FolderPipe::new(t.path()) {
+            Ok(_) => panic!("a read-only folder pipe must refuse"),
+            Err(e) => e,
+        };
+        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(err, Error::Refused(ref m) if m.contains("cannot write to the folder you picked")), "{err:?}");
     }
 
     fn git(dir: &Path, args: &[&str]) {
