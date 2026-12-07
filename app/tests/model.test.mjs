@@ -173,6 +173,19 @@ test('windows places match case-insensitively, posix places do not (attack pass 
   assert.equal(placeMatchesChoice('/a/b/Move It', '/A/B'), false);
 });
 
+test('a backslash in a posix path does not flip it to windows (attack pass 3 regression)', () => {
+  // Genuinely different POSIX folders: the backslash is a filename
+  // character, not a separator, and case still matters.
+  assert.equal(placeMatchesChoice('/data/foo/bar', '/data/FOO\\bar'), false);
+  // Its subfolder form: a Move It folder under the real folder must
+  // not match the backslash-named folder either.
+  assert.equal(placeMatchesChoice('/data/foo/bar/Move It', '/data/FOO\\bar'), false);
+  // Identical POSIX paths containing a backslash still match exactly,
+  // and a case difference alone still refuses.
+  assert.equal(placeMatchesChoice('/data/FOO\\bar', '/data/FOO\\bar'), true);
+  assert.equal(placeMatchesChoice('/data/foo\\bar', '/data/FOO\\bar'), false);
+});
+
 test('only a password refusal reads as a wrong password', () => {
   assert.equal(isWrongPasswordError(new Error('That password does not open this file')), true);
   assert.equal(isWrongPasswordError('wrong password'), true);

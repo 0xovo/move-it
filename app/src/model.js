@@ -225,7 +225,14 @@ export function joinDisplayPath(folder, name) {
   return `${f}${sep}${name}`;
 }
 
-const normPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+const normPath = p => String(p || '').replace(/\/+$/, '');
+const normWindowsPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+
+/** Whether a path is Windows-style on its own shape: a drive-letter
+ * prefix (C:, C:\\, C:/) or a UNC prefix of two leading backslashes.
+ * A backslash anywhere else does NOT make a path Windows-style: on
+ * POSIX it is an ordinary filename character. */
+const isWindowsStyle = p => /^[A-Za-z]:/.test(p) || p.startsWith('\\\\');
 
 /** Whether the place a pipe actually landed in is the folder the person
  * chose. A folder pipe works in its own "Move It" subfolder of the chosen
@@ -233,14 +240,21 @@ const normPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
  * chosen folder was not applied and the move must stop, not reroute. */
 export function placeMatchesChoice(place, chosen) {
   if (!place || !chosen) return false;
-  // Windows-style paths (a backslash anywhere, or a drive-letter prefix)
-  // live on a case-insensitive filesystem, so compare them
-  // case-insensitively after separator normalisation; POSIX paths stay
-  // case-sensitive.
+  // Windows-style paths live on a case-insensitive filesystem, so
+  // compare them case-insensitively after separator normalisation;
+  // POSIX paths stay case-sensitive and a backslash in them is an
+  // ordinary filename character, never a separator. A path counts as
+  // Windows-style only with a drive-letter or UNC prefix (see
+  // isWindowsStyle); a leading "//" counts only when at least one
+  // side is otherwise Windows-shaped (a backslash or a drive prefix),
+  // since a bare "//" is also a POSIX path.
   const rawP = String(place), rawC = String(chosen);
-  const windows = /\\/.test(rawP) || /\\/.test(rawC)
-    || /^[A-Za-z]:/.test(rawP) || /^[A-Za-z]:/.test(rawC);
-  let p = normPath(place), c = normPath(chosen);
+  const uncSlash = rawP.startsWith('//') || rawC.startsWith('//');
+  const windows = isWindowsStyle(rawP) || isWindowsStyle(rawC)
+    || (uncSlash && (/\\/.test(rawP) || /\\/.test(rawC)
+      || /^[A-Za-z]:/.test(rawP) || /^[A-Za-z]:/.test(rawC)));
+  let p = windows ? normWindowsPath(place) : normPath(place);
+  let c = windows ? normWindowsPath(chosen) : normPath(chosen);
   if (windows) { p = p.toLowerCase(); c = c.toLowerCase(); }
   return p === c || p === c + (windows ? '/move it' : '/Move It');
 }
