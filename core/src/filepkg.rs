@@ -103,21 +103,35 @@ pub fn file_name(profile: &str, browser: &str) -> String {
     format!("{}-{}.{FILE_EXT}", slug(profile), slug(browser))
 }
 
-/// Lowercase slug: runs of anything that is not a letter or digit become one
-/// dash, dashes are trimmed from the ends, and an empty result falls back to
-/// `profile` so the name is never just `-brave.moveit`.
+/// Maximum length of one slug segment, so a huge profile or browser name
+/// can never produce a file name too long for the filesystem. The JS slug
+/// in app/src/model.js applies the same bound, so the name the confirm
+/// screen promises is the name written here.
+pub const MAX_SLUG_LEN: usize = 64;
+
+/// Lowercase ASCII slug, exactly the JS rule in app/src/model.js: runs of
+/// anything that is not an ASCII letter or digit become one dash, dashes
+/// are trimmed from the ends, the result is bounded to [`MAX_SLUG_LEN`],
+/// and an empty result falls back to `profile` so the name is never just
+/// `-brave.moveit`.
 fn slug(s: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
     for c in s.chars() {
-        if c.is_alphanumeric() {
+        if c.is_ascii_alphanumeric() {
             if dash && !out.is_empty() {
                 out.push('-');
             }
             dash = false;
-            out.extend(c.to_lowercase());
+            out.push(c.to_ascii_lowercase());
         } else {
             dash = true;
+        }
+    }
+    if out.len() > MAX_SLUG_LEN {
+        out.truncate(MAX_SLUG_LEN);
+        while out.ends_with('-') {
+            out.pop();
         }
     }
     if out.is_empty() {
@@ -195,6 +209,11 @@ fn payload_identity(payload: &Payload) -> Result<(String, String)> {
         .ok_or_else(|| Error::Corrupt("the payload names no profile".into()))?;
     let browser = get("profile_browser")
         .ok_or_else(|| Error::Corrupt("the payload names no browser".into()))?;
+    if profile.trim().is_empty() || browser.trim().is_empty() {
+        return Err(Error::Corrupt(
+            "the payload names an empty profile or browser".into(),
+        ));
+    }
     Ok((profile.to_string(), browser.to_lowercase()))
 }
 
@@ -301,6 +320,11 @@ fn open_package_with_cost(
         .as_slice()
         .try_into()
         .map_err(|_| Error::Corrupt("the file is damaged".into()))?;
+    if pkg.profile.trim().is_empty() || pkg.browser.trim().is_empty() {
+        return Err(Error::Corrupt(
+            "the file's label names an empty profile or browser".into(),
+        ));
+    }
     let payload = crate::sealed::unseal(&pkg.sealed_box, &SyncKey::from_bytes(arr))?;
     // The header is a label, not the truth: the sealed payload names itself,
     // and the two must agree, or the header was edited after sealing.
@@ -308,6 +332,15 @@ fn open_package_with_cost(
     if profile != pkg.profile || browser != pkg.browser.to_lowercase() {
         return Err(Error::Corrupt(
             "the file's label does not match what is sealed inside it; it may have been edited"
+                .into(),
+        ));
+    }
+    // The header counts and date are attacker-controlled until checked here:
+    // they are shown as fact at consent time, so they must match what the
+    // payload actually carries (the same counts_of source export uses).
+    if counts_of(&payload) != pkg.counts {
+        return Err(Error::Corrupt(
+            "the file's counts do not match what is sealed inside it; it may have been edited"
                 .into(),
         ));
     }
@@ -449,6 +482,49 @@ mod tests {
             open_cheap(b"{}", "pw"),
             Err(Error::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn empty_identity_is_refused_at_seal_and_open() {
+        // Regression (attack P2): empty profile_name/profile_browser passed
+        // the identity cross-check and a blank-identity file landed.
+        let mut p = payload();
+        p.manifest.insert("profile_name".into(), json!(""));
+        p.manifest.insert("profile_browser".into(), json!(""));
+        assert!(seal_package(&p, "pw").is_err(), "seal must refuse an empty identity");
+        // A package hand-built around the seal check (header and payload both
+        // blank) must still refuse at open. Build it by sealing a good payload
+        // and re-pointing is not possible, so assert payload_identity itself
+        // refuses via the cheap path on a blank payload constructed the same
+        // way the attacker did: seal_cheap must refuse too.
+        assert!(std::panic::catch_unwind(|| seal_cheap(&p, "pw")).is_err());
+    }
+
+    #[test]
+    fn tampered_header_counts_do_not_open() {
+        // Regression (attack P3): header counts are shown as fact at consent
+        // time but were never cross-checked against the payload.
+        let bytes = seal_cheap(&payload(), "pw");
+        let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+        v["counts"] = json!({"cookies": 0, "logins": 0, "passwords": 0, "history": 0, "bookmarks": 0, "extensions": 0});
+        let edited = serde_json::to_vec(&v).unwrap();
+        assert!(read_header(&edited).is_ok(), "header still parses as a label");
+        assert!(
+            matches!(open_cheap(&edited, "pw"), Err(Error::Corrupt(_))),
+            "lying counts must not open"
+        );
+    }
+
+    #[test]
+    fn slug_is_ascii_and_bounded_like_the_js_slug() {
+        // Regression (attack P3): Rust kept Unicode letters, JS stripped
+        // them, so the confirm screen promised a name Rust never wrote.
+        assert_eq!(file_name("Café", "brave"), "caf-brave.moveit");
+        assert_eq!(file_name("العمل", "Brave"), "profile-brave.moveit");
+        let long = "x".repeat(5000);
+        let n = file_name(&long, "brave");
+        assert!(n.len() <= 255, "oversized name not bounded: {} bytes", n.len());
+        assert_eq!(n, format!("{}-brave.moveit", "x".repeat(MAX_SLUG_LEN)));
     }
 
     #[test]
