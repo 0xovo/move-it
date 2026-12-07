@@ -252,6 +252,46 @@ fn only_the_wrong_password_refusal_names_password() {
     );
 }
 
+// Attack pass 2, P2: importing a missing file at a path with multi-byte
+// chars before a "passwords" segment panicked the password-word scrub
+// with a char-boundary error. It must return a scrubbed error instead.
+#[test]
+fn import_missing_file_at_unicode_passwords_path_does_not_panic() {
+    pin();
+    let t = tempfile::tempdir().unwrap();
+    let prof = t.path().join("prof");
+    fresh_profile(&prof);
+    let mut b = app(&t.path().join("state-b"), &prof, "device-b");
+    let missing = t.path().join("aéééé").join("passwords").join("gone.moveit");
+    let err = b.import_moveit_file(&missing, "pw", "brave", &mut |_| {}).unwrap_err();
+    assert!(
+        !format!("{err}").to_lowercase().contains("password"),
+        "scrubbed error leaked the word: {err}"
+    );
+}
+
+// Attack pass 2, P3: the export publish must never replace a target,
+// including one planted after the export's existence checks. The
+// no-replace publish primitive is unit-tested in util; here the full
+// export path is checked for temp leftovers after a refused re-export.
+#[test]
+fn export_publish_leaves_no_temp_files() {
+    pin();
+    let t = tempfile::tempdir().unwrap();
+    let prof_a = t.path().join("prof-a");
+    planted_profile(&prof_a);
+    let dest = t.path().join("carry");
+    std::fs::create_dir(&dest).unwrap();
+    let mut a = app(&t.path().join("state-a"), &prof_a, "device-a");
+    let first = a.export_moveit_file("brave", "Default", &dest, "pw-one").unwrap();
+    assert!(a.export_moveit_file("brave", "Default", &dest, "pw-two").is_err());
+    let names: Vec<String> = std::fs::read_dir(&dest)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec![first.file_name]);
+}
+
 // Finding 8: header counts edited after sealing refuse at import, even
 // with the correct password.
 #[test]

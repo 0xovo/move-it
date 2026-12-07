@@ -3521,28 +3521,39 @@ fn check_file_dest(dest: &Path) -> Result<()> {
 /// becomes "the browser's own key", and so on).
 fn scrub_password_word(e: Error) -> Error {
     let msg = e.to_string();
-    let lower = msg.to_lowercase();
-    if !lower.contains("password") {
+    let scrubbed = scrub_password_word_in(&msg);
+    if scrubbed == msg {
         return e;
     }
-    // Case-insensitive scrub: every occurrence of "password" in any case
-    // (including inside words like "passwords" or "PasswordResetTool")
-    // becomes "key", so no non-refusal error can be read as a wrong
-    // password by the shell's /password/i check.
+    Error::Refused(scrubbed)
+}
+
+/// Case-insensitive scrub over chars only (never byte slices, so a
+/// multi-byte char anywhere in the message can never cause a
+/// char-boundary panic): every occurrence of "password" in any case
+/// (including inside words like "passwords" or "PasswordResetTool")
+/// becomes "key", so no non-refusal error can be read as a wrong
+/// password by the shell's /password/i check.
+fn scrub_password_word_in(msg: &str) -> String {
+    const WORD: [char; 8] = ['p', 'a', 's', 's', 'w', 'o', 'r', 'd'];
+    let chars: Vec<char> = msg.chars().collect();
     let mut out = String::with_capacity(msg.len());
-    let bytes = msg.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if i + 8 <= bytes.len() && msg[i..i + 8].eq_ignore_ascii_case("password") {
+    while i < chars.len() {
+        if i + WORD.len() <= chars.len()
+            && chars[i..i + WORD.len()]
+                .iter()
+                .zip(WORD.iter())
+                .all(|(c, w)| c.eq_ignore_ascii_case(w))
+        {
             out.push_str("key");
-            i += 8;
+            i += WORD.len();
         } else {
-            let ch_len = msg[i..].chars().next().map_or(1, |c| c.len_utf8());
-            out.push_str(&msg[i..i + ch_len]);
-            i += ch_len;
+            out.push(chars[i]);
+            i += 1;
         }
     }
-    Error::Refused(out)
+    out
 }
 
 /// The largest .moveit file import or inspect will read: 4 GiB, comfortably
@@ -3550,12 +3561,26 @@ fn scrub_password_word(e: Error) -> Error {
 /// visible rather than a silent truncation.
 pub const MAX_MOVEIT_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Read a .moveit package from disk with guards: the path must be a regular
-/// file (not a FIFO, device, directory or symlink, so a FIFO can never block
-/// the read forever) and it must fit under [`MAX_MOVEIT_FILE_BYTES`] (so a
-/// huge file is never loaded whole into RAM).
+/// Read a .moveit package from disk with guards, all on ONE open handle
+/// so nothing can be swapped between the check and the read (no TOCTOU):
+/// the file is opened once (non-blocking on Unix, so a FIFO can never
+/// block the open forever), fstat on the open handle must say regular
+/// file, and the content is read through a bounded reader that refuses
+/// anything over [`MAX_MOVEIT_FILE_BYTES`] instead of loading it whole.
 fn read_moveit_file_bytes(path: &Path) -> Result<Vec<u8>> {
-    let md = std::fs::symlink_metadata(path)
+    use std::io::Read;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut f = opts
+        .open(path)
+        .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
+    let md = f
+        .metadata()
         .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
     if !md.file_type().is_file() {
         return Err(Error::Refused(format!(
@@ -3569,8 +3594,18 @@ fn read_moveit_file_bytes(path: &Path) -> Result<Vec<u8>> {
             path.display()
         )));
     }
-    std::fs::read(path)
-        .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))
+    let mut bytes = Vec::new();
+    f.by_ref()
+        .take(MAX_MOVEIT_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
+    if bytes.len() as u64 > MAX_MOVEIT_FILE_BYTES {
+        return Err(Error::Refused(format!(
+            "cannot read {}: the file is larger than the 4 GiB limit for a Move It file",
+            path.display()
+        )));
+    }
+    Ok(bytes)
 }
 
 impl App {
@@ -3650,7 +3685,13 @@ impl App {
                 path.display()
             )));
         }
-        crate::util::atomic_write(&path, &bytes)?;
+        crate::util::publish_no_replace(&path, &bytes).map_err(|e| match e {
+            Error::Io(m) if m.contains("already exists") => Error::Refused(format!(
+                "{} already exists; delete or rename it first if you want to export again",
+                path.display()
+            )),
+            other => other,
+        })?;
         Ok(MoveitExportReport {
             file_name,
             folder: folder.to_string_lossy().into_owned(),
@@ -4068,6 +4109,34 @@ fn store_locked(db: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrub_password_word_never_panics_on_nasty_strings() {
+        // Regression (attack pass 2, P2): the old scrub byte-sliced
+        // msg[i..i+8] and panicked inside multi-byte chars when an error
+        // named a path like "aéééé/passwords/gone.moveit".
+        let cases: [(&str, &str); 14] = [
+            ("", ""),
+            ("password", "key"),
+            ("PASSWORD", "key"),
+            ("PaSsWoRd", "key"),
+            ("passwords", "keys"),
+            ("PasswordResetTool", "keyResetTool"),
+            ("passwordpassword", "keykey"),
+            ("passpasswordword", "passkeyword"),
+            ("passwor", "passwor"),
+            ("cannot read aéééé/passwords/gone.moveit: x", "cannot read aéééé/keys/gone.moveit: x"),
+            ("éépassword", "éékey"),
+            ("passwordéé", "keyéé"),
+            ("🦀password🦀", "🦀key🦀"),
+            ("no match here", "no match here"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(scrub_password_word_in(input), want, "input: {input:?}");
+            // The Error wrapper must not panic either, on any of these.
+            let _ = scrub_password_word(Error::Io(input.to_string()));
+        }
+    }
 
     #[test]
     fn family_is_exactly_the_registry_ids() {
