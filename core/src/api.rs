@@ -3521,10 +3521,56 @@ fn check_file_dest(dest: &Path) -> Result<()> {
 /// becomes "the browser's own key", and so on).
 fn scrub_password_word(e: Error) -> Error {
     let msg = e.to_string();
-    if !msg.contains("password") {
+    let lower = msg.to_lowercase();
+    if !lower.contains("password") {
         return e;
     }
-    Error::Refused(msg.replace("password", "key"))
+    // Case-insensitive scrub: every occurrence of "password" in any case
+    // (including inside words like "passwords" or "PasswordResetTool")
+    // becomes "key", so no non-refusal error can be read as a wrong
+    // password by the shell's /password/i check.
+    let mut out = String::with_capacity(msg.len());
+    let bytes = msg.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 8 <= bytes.len() && msg[i..i + 8].eq_ignore_ascii_case("password") {
+            out.push_str("key");
+            i += 8;
+        } else {
+            let ch_len = msg[i..].chars().next().map_or(1, |c| c.len_utf8());
+            out.push_str(&msg[i..i + ch_len]);
+            i += ch_len;
+        }
+    }
+    Error::Refused(out)
+}
+
+/// The largest .moveit file import or inspect will read: 4 GiB, comfortably
+/// above any real profile package, named in the refusal so the limit is
+/// visible rather than a silent truncation.
+pub const MAX_MOVEIT_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Read a .moveit package from disk with guards: the path must be a regular
+/// file (not a FIFO, device, directory or symlink, so a FIFO can never block
+/// the read forever) and it must fit under [`MAX_MOVEIT_FILE_BYTES`] (so a
+/// huge file is never loaded whole into RAM).
+fn read_moveit_file_bytes(path: &Path) -> Result<Vec<u8>> {
+    let md = std::fs::symlink_metadata(path)
+        .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
+    if !md.file_type().is_file() {
+        return Err(Error::Refused(format!(
+            "cannot read {}: that is not a regular file",
+            path.display()
+        )));
+    }
+    if md.len() > MAX_MOVEIT_FILE_BYTES {
+        return Err(Error::Refused(format!(
+            "cannot read {}: the file is larger than the 4 GiB limit for a Move It file",
+            path.display()
+        )));
+    }
+    std::fs::read(path)
+        .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))
 }
 
 impl App {
@@ -3585,9 +3631,25 @@ impl App {
         payload.manifest.insert("profile_browser".into(), sp.browser.clone().into());
         payload.manifest.insert("profile_slot".into(), sp.slot.clone().into());
         payload.manifest.insert("profile_name".into(), sp.name.clone().into());
-        let bytes = filepkg::seal_package(&payload, password)?;
         let file_name = filepkg::file_name(&sp.name, &sp.browser);
         let path = folder.join(&file_name);
+        // Never silently overwrite an existing file: it may be the person's
+        // only other backup under this name, and slug collisions would let
+        // two profiles destroy each other. Re-export stays possible after
+        // they delete or rename the old file themselves.
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(Error::Refused(format!(
+                "{} already exists; delete or rename it first if you want to export again",
+                path.display()
+            )));
+        }
+        let bytes = filepkg::seal_package(&payload, password)?;
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(Error::Refused(format!(
+                "{} already exists; delete or rename it first if you want to export again",
+                path.display()
+            )));
+        }
         crate::util::atomic_write(&path, &bytes)?;
         Ok(MoveitExportReport {
             file_name,
@@ -3604,8 +3666,7 @@ impl App {
     /// password, and the sealed payload is not touched. Works on a renamed
     /// file: the identity comes from inside the file.
     pub fn inspect_moveit_file(&mut self, path: &Path) -> Result<MoveitFileInfo> {
-        let bytes = std::fs::read(path)
-            .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
+        let bytes = read_moveit_file_bytes(path)?;
         let header = filepkg::read_header(&bytes)?;
         Ok(MoveitFileInfo {
             profile_name: header.profile,
@@ -3634,13 +3695,34 @@ impl App {
         target_browser: &str,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<MoveReport> {
+        // The ONLY error leaving this function that may contain the word
+        // "password" (any case) is the wrong-password refusal itself, kept
+        // exactly as is; every other error is scrubbed case-insensitively,
+        // so a landing or IO error on a path containing "passwords" or an
+        // extension named "Password..." can never be shown as a wrong
+        // password.
+        const WRONG_PW: &str =
+            "that password does not open this file; check it and try again";
+        match self.import_moveit_file_inner(path, password, target_browser, progress) {
+            Ok(r) => Ok(r),
+            Err(e) if e.to_string() == WRONG_PW => Err(e),
+            Err(e) => Err(scrub_password_word(e)),
+        }
+    }
+
+    fn import_moveit_file_inner(
+        &mut self,
+        path: &Path,
+        password: &str,
+        target_browser: &str,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<MoveReport> {
         progress(Progress {
             frac: 0.15,
             step: "read".into(),
             line: "Opening the file".into(),
         });
-        let bytes = std::fs::read(path)
-            .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
+        let bytes = read_moveit_file_bytes(path)?;
         // Open first: the password is checked and the header cross-checked
         // against the sealed identity here, before any write can happen.
         let payload = filepkg::open_package(&bytes, password).map_err(|e| match e {
