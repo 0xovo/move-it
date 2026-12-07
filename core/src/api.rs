@@ -30,7 +30,7 @@ use crate::cookies::Keys;
 use crate::oscrypt::{HostTag, LinuxBrowser, LinuxPrefix, Lock, Platform};
 use crate::sealed::{Payload, SyncKey};
 use crate::pipe::Pipe as _;
-use crate::{bookmarks, engine, extstate, history, logins, pairing, paths, pipe, profiles, txn};
+use crate::{bookmarks, engine, extstate, filepkg, history, logins, pairing, paths, pipe, profiles, txn};
 use crate::cloud::http::{SharedHttp, UreqClient};
 use crate::keychain::TokenStore;
 use crate::{Error, Result};
@@ -535,7 +535,10 @@ impl App {
         let path = self.config.pipe_path.as_ref()?;
         match self.config.pipe_kind.as_deref() {
             Some("git") | Some("google") | Some("dropbox") => Some(PathBuf::from(path)),
-            _ => Some(PathBuf::from(path).join(pipe::FOLDER_NAME)),
+            Some("folder") | None => Some(PathBuf::from(path).join(pipe::FOLDER_NAME)),
+            // An unknown kind has no place: never guess one. A guessed place
+            // is how a box ends up in a folder nobody picked.
+            Some(_) => None,
         }
     }
 
@@ -547,7 +550,15 @@ impl App {
         let p: Box<dyn pipe::Pipe> = match kind {
             "git" => Box::new(pipe::GitPipe::new(Path::new(path))?),
             "google" | "dropbox" => self.build_cloud_pipe(kind, Path::new(path))?,
-            _ => Box::new(pipe::FolderPipe::new(Path::new(path))?),
+            "folder" => Box::new(pipe::FolderPipe::new(Path::new(path))?),
+            // No silent fallback: a saved kind Move It does not know must
+            // stop the move, never reroute the box into whatever folder the
+            // saved path happens to name.
+            other => {
+                return Err(Error::Refused(format!(
+                    "the saved place kind \"{other}\" is not one Move It knows; pick where Move It keeps your sealed box again"
+                )))
+            }
         };
         Ok(Some(p))
     }
@@ -3440,6 +3451,311 @@ impl App {
 /// marker with a live process behind it (the recorded pid, or the browser's host
 /// processes when that pid is a sandbox pid), and the store lock canary (a write
 /// lock on the cookie store that only a running browser's database can refuse).
+/// What `export_moveit_file` wrote: the file's name, the folder it went to
+/// (exactly the folder that was picked, nowhere else), and its size.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveitExportReport {
+    pub file_name: String,
+    /// The folder the person picked, as given.
+    pub folder: String,
+    /// The full path: `folder` plus `file_name`.
+    pub path: String,
+    pub size_bytes: u64,
+    /// What the person calls the profile.
+    pub profile_name: String,
+    /// Short browser name: brave, chrome, ...
+    pub browser: String,
+}
+
+/// What `inspect_moveit_file` reads from a .moveit file's header, without a
+/// password. The counts are the ones written into the header at export.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveitFileInfo {
+    pub profile_name: String,
+    pub browser: String,
+    pub browser_display: String,
+    /// Unix seconds when the file was sealed.
+    pub sealed_at_unix: u64,
+    pub logins: u64,
+    pub passwords: u64,
+    pub cookies: u64,
+    pub extensions: u64,
+    pub bookmarks: u64,
+    pub history: u64,
+}
+
+/// The folder a .moveit export is asked to save into must be exactly that
+/// folder: it exists, it is a folder, and it can be written to. Anything else
+/// refuses before a single byte is written anywhere; an export never falls
+/// back to a default folder.
+fn check_file_dest(dest: &Path) -> Result<()> {
+    let refused = |why: &str| {
+        Error::Refused(format!(
+            "cannot save the file in {}: {why}; pick another folder",
+            dest.display()
+        ))
+    };
+    let md = std::fs::metadata(dest).map_err(|_| refused("the folder does not exist"))?;
+    if !md.is_dir() {
+        return Err(refused("that is not a folder"));
+    }
+    if md.permissions().readonly() {
+        return Err(refused("the folder cannot be written to"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if md.permissions().mode() & 0o222 == 0 {
+            return Err(refused("the folder cannot be written to"));
+        }
+    }
+    Ok(())
+}
+
+/// The shell tells a wrong file password apart from every other failure by
+/// the word "password" in the message, so after a file has been opened (the
+/// password accepted), no other import failure may carry that word: errors
+/// from the landing side are reworded here ("the browser's own password"
+/// becomes "the browser's own key", and so on).
+fn scrub_password_word(e: Error) -> Error {
+    let msg = e.to_string();
+    if !msg.contains("password") {
+        return e;
+    }
+    Error::Refused(msg.replace("password", "key"))
+}
+
+impl App {
+    /// Seal one profile into a .moveit file in exactly the folder the person
+    /// picked, under the password they set for the file. The destination is
+    /// honoured exactly: a folder that is missing, not a folder, or not
+    /// writable refuses the export before anything is written, and nothing is
+    /// ever written anywhere else instead.
+    pub fn export_moveit_file(
+        &mut self,
+        browser: &str,
+        slot: &str,
+        folder: &Path,
+        password: &str,
+    ) -> Result<MoveitExportReport> {
+        if password.is_empty() {
+            return Err(Error::Refused(
+                "set a password for the file; without one it cannot be sealed".into(),
+            ));
+        }
+        check_file_dest(folder)?;
+        let browser = browser.to_lowercase();
+        let sp = self
+            .source_profiles()
+            .into_iter()
+            .find(|s| s.browser == browser && s.slot == slot)
+            .ok_or_else(|| {
+                Error::Refused(format!(
+                    "{browser}:{slot} is not a profile on this device"
+                ))
+            })?;
+        if paths::never_launched(&sp.root, &sp.slot) {
+            return Err(Error::NeverLaunched {
+                browser: browser_display(&sp.browser),
+            });
+        }
+        if root_open(&sp.root) {
+            return Err(Error::BrowserOpen);
+        }
+        let _move_lock = MoveLock::take(&self.state_dir)?;
+        let _ = txn::recover(&sp.root);
+        let my_id = self.device_id()?;
+        let device = self.device_name();
+        let display = browser_display(&sp.browser);
+        let keys = self.keys_for(&sp.browser)?;
+        let prof = engine::Profile {
+            dir: &sp.root,
+            slot: &sp.slot,
+            keys: &keys,
+            login_tag: HostTag::Without,
+            browser: &sp.browser,
+            display: &display,
+        };
+        let mut payload = engine::export(&prof, &device, None)?;
+        // The same identity a move stamps on a box; the file's header copies
+        // it, and import cross-checks the two before landing anything.
+        payload.manifest.insert("origin_id".into(), my_id.into());
+        payload.manifest.insert("profile_browser".into(), sp.browser.clone().into());
+        payload.manifest.insert("profile_slot".into(), sp.slot.clone().into());
+        payload.manifest.insert("profile_name".into(), sp.name.clone().into());
+        let bytes = filepkg::seal_package(&payload, password)?;
+        let file_name = filepkg::file_name(&sp.name, &sp.browser);
+        let path = folder.join(&file_name);
+        crate::util::atomic_write(&path, &bytes)?;
+        Ok(MoveitExportReport {
+            file_name,
+            folder: folder.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            size_bytes: bytes.len() as u64,
+            profile_name: sp.name.clone(),
+            browser: sp.browser.clone(),
+        })
+    }
+
+    /// Read a .moveit file's header: what profile it holds, from which
+    /// browser, when it was sealed, and the counts written at export. No
+    /// password, and the sealed payload is not touched. Works on a renamed
+    /// file: the identity comes from inside the file.
+    pub fn inspect_moveit_file(&mut self, path: &Path) -> Result<MoveitFileInfo> {
+        let bytes = std::fs::read(path)
+            .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
+        let header = filepkg::read_header(&bytes)?;
+        Ok(MoveitFileInfo {
+            profile_name: header.profile,
+            browser_display: browser_display(&header.browser),
+            browser: header.browser,
+            sealed_at_unix: header.sealed_at,
+            logins: header.counts.logins,
+            passwords: header.counts.passwords,
+            cookies: header.counts.cookies,
+            extensions: header.counts.extensions,
+            bookmarks: header.counts.bookmarks,
+            history: header.counts.history,
+        })
+    }
+
+    /// Bring a .moveit file into the chosen browser as its own new profile,
+    /// through the same landing a box open uses: one journal, a timestamped
+    /// backup first, undo available afterwards. The report is the move
+    /// report, with the one landing on its route line. A wrong password
+    /// refuses before anything on this device is touched, with a message
+    /// that names the password, so the shell can show its refusal line.
+    pub fn import_moveit_file(
+        &mut self,
+        path: &Path,
+        password: &str,
+        target_browser: &str,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<MoveReport> {
+        progress(Progress {
+            frac: 0.15,
+            step: "read".into(),
+            line: "Opening the file".into(),
+        });
+        let bytes = std::fs::read(path)
+            .map_err(|e| Error::Io(format!("cannot read {}: {e}", path.display())))?;
+        // Open first: the password is checked and the header cross-checked
+        // against the sealed identity here, before any write can happen.
+        let payload = filepkg::open_package(&bytes, password).map_err(|e| match e {
+            Error::WrongKeyOrTampered => Error::Refused(
+                "that password does not open this file; check it and try again".into(),
+            ),
+            other => other,
+        })?;
+        let dest = target_browser.to_lowercase();
+        if !FAMILY.contains(&dest.as_str()) {
+            return Err(Error::Refused(format!(
+                "profiles cannot be brought into {target_browser}: it is not one of the browsers Move It moves between"
+            )));
+        }
+        let working = self.working_profile();
+        let inc = Incoming::from_payload(payload, &working);
+        if !inc.slot_ok {
+            return Err(Error::Refused(
+                "the file names a profile Move It will not write to".into(),
+            ));
+        }
+        let Some(root) = self.dest_root(&dest) else {
+            return Err(Error::Refused(format!(
+                "there is no {} folder on this device",
+                browser_display(&dest)
+            )));
+        };
+        let _move_lock = MoveLock::take(&self.state_dir)?;
+        let _ = txn::recover(&root);
+        if root_open(&root) {
+            return Err(Error::BrowserOpen);
+        }
+        let display = browser_display(&dest);
+        // From here the password has been accepted; landing failures are
+        // scrubbed so none of them can be mistaken for a wrong password.
+        let keys = self.keys_for(&dest).map_err(scrub_password_word)?;
+        let single = crate::browsers::by_id(&dest)
+            .is_some_and(|d| d.layout == crate::browsers::LayoutKind::SingleProfile);
+        // A file always lands as its own new profile, never over a profile
+        // the person already has; a single-profile browser has only its one.
+        let target = if single {
+            engine::Target::Slot(paths::SINGLE_SLOT.to_string())
+        } else {
+            engine::Target::Fresh { display: inc.src_name.clone() }
+        };
+        progress(Progress {
+            frac: 0.45,
+            step: "apply".into(),
+            line: "Bringing the profile in".into(),
+        });
+        let jobs = [engine::Job { target, payload: &inc.payload }];
+        let landed = engine::import_many_preserving(
+            &root,
+            &keys,
+            HostTag::Without,
+            &jobs,
+            now_micros(),
+            None,
+            &dest,
+            &display,
+        )
+        .map_err(scrub_password_word)?;
+        let l = landed
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Corrupt("the import landed nothing".into()))?;
+        let mut book = self.load_landed();
+        if l.created {
+            book.record(&inc.origin_key, &inc.src_browser, &inc.src_slot, &root, &l.slot);
+        }
+        let roots: BTreeSet<PathBuf> = [root.clone()].into_iter().collect();
+        self.record_landings(&roots, &book)?;
+        let into_profile = if l.slot == paths::SINGLE_SLOT {
+            profiles::list_slots_for(&root, crate::browsers::LayoutKind::SingleProfile)
+                .into_iter()
+                .next()
+                .map(|s| s.display)
+                .unwrap_or_else(|| display.clone())
+        } else {
+            l.slot.clone()
+        };
+        let mut report = MoveReport {
+            boxes_read: 1,
+            cookies: l.applied.cookies.imported as u64,
+            preserved_cookies: l.applied.cookies.preserved_undecryptable as u64,
+            already_present_cookies: l.applied.cookies.kept_newer as u64,
+            kept_unreadable_cookies: l.applied.cookies.kept_unreadable as u64,
+            logins: (l.applied.logins.inserted + l.applied.logins.updated) as u64,
+            already_present_logins: l.applied.logins.already_present as u64,
+            kept_unreadable_logins: l.applied.logins.kept_unreadable as u64,
+            constraint_skipped_logins: l.applied.logins.constraint_skipped as u64,
+            ..MoveReport::default()
+        };
+        if let Some(h) = &l.applied.history {
+            report.history_urls = (h.urls_inserted + h.urls_updated) as u64;
+            report.history_visits_moved = (h.visits_inserted + h.visits_updated) as u64;
+        }
+        report.routes = vec![RouteLine {
+            profile: inc.id(),
+            from_browser: inc.src_browser.clone(),
+            to_browser: dest,
+            into_profile: Some(into_profile),
+            created: l.created,
+            status: "moved".into(),
+            reason: None,
+        }];
+        progress(Progress {
+            frac: 1.0,
+            step: "done".into(),
+            line: "It is in".into(),
+        });
+        Ok(report)
+    }
+}
+
 fn profile_open(p: &DetectedProfile) -> bool {
     root_open(&p.dir)
 }
@@ -4061,6 +4377,31 @@ mod tests {
         ]},"other":{"type":"folder","children":[]}}}"#;
         assert_eq!(count_bookmark_urls(bm), 2);
         assert_eq!(count_bookmark_urls(b"not json"), 0);
+    }
+
+    #[test]
+    fn an_unknown_pipe_kind_stops_the_move_instead_of_rerouting() {
+        let (t, mut app) = state();
+        let shared = t.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        app.config.pipe_kind = Some("carrier-pigeon".to_string());
+        app.config.pipe_path = Some(shared.to_string_lossy().into_owned());
+        let err = app.pair_show_code().unwrap_err();
+        assert!(matches!(err, Error::Refused(ref m) if m.contains("not one Move It knows")), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_folder_that_cannot_be_written_is_refused_and_not_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, mut app) = state();
+        let chosen = t.path().join("readonly-share");
+        std::fs::create_dir_all(chosen.join("Move It")).unwrap();
+        std::fs::set_permissions(chosen.join("Move It"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = app.use_pipe(&chosen).unwrap_err();
+        std::fs::set_permissions(chosen.join("Move It"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(err, Error::Refused(_)), "{err:?}");
+        assert!(app.config.pipe_path.is_none(), "a refused pick is never saved");
     }
 
     fn src(browser: &str, slot: &str) -> SourceProfile {
