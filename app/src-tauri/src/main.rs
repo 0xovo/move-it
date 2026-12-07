@@ -217,6 +217,84 @@ fn open_external(url: String) -> Result<(), String> {
     open::that(&url).map_err(|_| "Could not open the link.".to_string())
 }
 
+// ---- file mode (.moveit) ----
+// Core lane contract (kai/file-mode-core, core/src/api.rs): App methods
+// export_moveit_file(browser, slot, folder, password),
+// inspect_moveit_file(path) and
+// import_moveit_file(path, password, target_browser, progress), returning
+// Serialize structs whose camelCase fields the shell reads directly.
+
+#[tauri::command]
+async fn export_moveit_file(
+    state: State<'_, Desktop>,
+    browser: String,
+    slot: String,
+    folder: PathBuf,
+    password: String,
+) -> Reply {
+    run(state.inner().clone(), move |app| {
+        json(app.export_moveit_file(&browser, &slot, &folder, &password))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn inspect_moveit_file(state: State<'_, Desktop>, path: PathBuf) -> Reply {
+    run(state.inner().clone(), move |app| json(app.inspect_moveit_file(&path))).await
+}
+
+#[tauri::command]
+async fn import_moveit_file(
+    state: State<'_, Desktop>,
+    window: tauri::WebviewWindow,
+    path: PathBuf,
+    password: String,
+    target_browser: String,
+) -> Reply {
+    run(state.inner().clone(), move |app| {
+        json(app.import_moveit_file(&path, &password, &target_browser, &mut |progress| {
+            let _ = window.emit("move-progress", progress);
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_moveit_file(handle: tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .add_filter("Move It file", &["moveit"])
+            .blocking_pick_file()
+            .map(|f| f.into_path())
+            .transpose()
+            .map_err(|_| "Choose a local file.".to_string())
+    })
+    .await
+    .map_err(|_| "Could not open the file picker.".to_string())?
+}
+
+#[tauri::command]
+fn reveal_file(path: PathBuf) -> Result<(), String> {
+    if !path.is_dir() {
+        return Err("That folder is not there anymore.".into());
+    }
+    open::that(&path).map_err(|_| "Could not open the folder.".to_string())
+}
+
+fn moveit_arg(args: &[String]) -> Option<PathBuf> {
+    args.iter()
+        .map(PathBuf::from)
+        .find(|p| p.extension().map(|e| e.eq_ignore_ascii_case("moveit")).unwrap_or(false) && p.is_file())
+}
+
+/// The .moveit file this launch was opened with (double click), if any.
+#[tauri::command]
+fn opened_moveit_file() -> Option<PathBuf> {
+    moveit_arg(&std::env::args().collect::<Vec<_>>())
+}
+
 #[tauri::command]
 async fn logs_recent(state: State<'_, Desktop>) -> Reply {
     run(state.inner().clone(), |app| json(Ok(app.logs_recent(500)))).await
@@ -435,8 +513,11 @@ async fn pipe_install_byok(state: State<'_, Desktop>, handle: tauri::AppHandle) 
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
+            if let Some(path) = moveit_arg(&args) {
+                if let Some(window) = app.get_webview_window("main") { let _ = window.emit("open-moveit-file", path); }
+            }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -496,6 +577,7 @@ fn main() {
             pipe_sign_in_begin, pipe_sign_in_finish, pipe_sign_in_cancel, pipe_sign_in_discard, pipe_sign_out, pipe_install_byok,
             preview_counts, move_start, undo_last, local_browsers, local_profiles, local_preview,
             local_open_check, local_move, logs_recent, export_logs, engine_idle,
+            export_moveit_file, inspect_moveit_file, import_moveit_file, pick_moveit_file, reveal_file, opened_moveit_file,
             updater::updater_context, updater::updater_check, updater_install,
             open_external, updater::open_release_page])
         .run(tauri::generate_context!())

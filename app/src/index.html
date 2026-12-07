@@ -15,12 +15,14 @@
   <p id="error" class="notice error" role="alert" hidden></p>
   <p id="status" class="notice" role="status" hidden></p>
   <section id="welcome" class="state" hidden>
-    <div class="stage"><div class="lemur" data-mode="show"></div></div>
-    <h1 class="title">Your whole browser,<br>on every device.</h1>
-    <p class="sub">Pick how you want to move your browser data.</p>
-    <div class="choice-stack">
-      <button class="btn btn-primary choice" type="button" id="start-cross"><span class="choice-title">Move to another computer</span><span class="choice-sub">Pair two devices and send your profiles through shared storage.</span></button>
-      <button class="btn btn-quiet choice" type="button" id="start-local"><span class="choice-title">Move between browsers on this computer</span><span class="choice-sub">Copy profiles from one browser to another on this device.</span></button>
+    <div class="stage short"><div class="lemur" data-mode="show"></div></div>
+    <h1 class="title">Your whole browser, on every device.</h1>
+    <p class="sub">What do you want to do?</p>
+    <div class="options">
+      <button class="option" type="button" id="start-cross"><span class="label"><b>Send to another computer</b><small>Pair both computers and send through shared storage</small></span></button>
+      <button class="option" type="button" id="start-file-export"><span class="label"><b>Move it to a file</b><small>Save a profile as one sealed .moveit file, carry it yourself</small></span></button>
+      <button class="option" type="button" id="start-file-import"><span class="label"><b>Open a Move It file</b><small>Bring in a profile saved as a .moveit file</small></span></button>
+      <button class="option" type="button" id="start-local"><span class="label"><b>Move on this device</b><small>From one browser to another, on this computer</small></span></button>
     </div>
   </section>
   <section id="home" class="state" hidden>
@@ -48,16 +50,18 @@
     </details>
     <p class="hint" id="pipe-path"></p>
     <p class="hint pipe-folder-alt" id="pipe-folder-alt" hidden></p>
+    <button class="link" type="button" id="pipe-to-file">Only moving once? Move it to a file instead</button>
     <div class="spacer"></div>
     <div class="actions"><button class="btn btn-primary" id="use-pipe" disabled><span>Use this storage</span></button><button class="btn btn-quiet" type="button" id="pipe-sign-in-cancel" hidden>Cancel sign-in</button><button class="btn btn-quiet" type="button" id="pipe-disconnect" hidden>Disconnect</button></div>
     <div class="sign-in-link" id="pipe-sign-in-link" hidden><p class="hint" id="pipe-sign-in-link-text">Browser didn't open? Copy this link and open it in your browser.</p><div class="sign-in-link-row"><input class="sign-in-link-url" id="pipe-sign-in-url" type="text" readonly aria-label="Sign-in link" /><button class="btn btn-quiet" type="button" id="pipe-sign-in-copy">Copy link</button></div></div>
     <p class="note" id="pipe-note">You can sign in with Google Drive or Dropbox, pick a folder on this computer, or use a git repository.</p>
   </section>
   <section id="pair" class="state" hidden>
-    <h1 class="title at-top">Pair your computers</h1>
+    <h1 class="title at-top">Pair your other device</h1>
     <p class="sub" id="pair-sub">Both computers must use the same storage.</p>
-    <div id="show-code-panel"><p class="group-label">On this computer: show a code</p><div class="card pair-card"><span id="pair-code" class="code"></span></div><p class="hint">Type this code on your other computer. It expires in ten minutes.</p><p class="group-label">On the other computer: type the code</p><div class="actions"><button class="btn btn-primary" id="check-pair">I typed it on the other computer</button><button class="btn btn-quiet" id="have-code">I have a code instead</button></div></div>
-    <form id="pair-form" hidden><p class="group-label">On the other computer</p><label for="code-input" class="visually-hidden">Pairing code</label><p class="sub">Type the 6-digit code shown on your other computer</p><input class="code-input" id="code-input" inputmode="numeric" autocomplete="off" maxlength="15" required placeholder="000 000"><div class="actions"><button class="btn btn-primary" type="submit">Pair devices</button><button class="btn btn-quiet" type="button" id="show-code">Show a code on this computer</button></div></form>
+    <div id="show-code-panel"><p class="sub">This code pairs your two computers, so each one can open the other's sealed box.</p><div class="card pair-card"><span id="pair-code" class="code"></span></div><p class="hint">Write this code down, then type it in Move It on your other computer.</p><p class="hint">The code stops working in 10 minutes.</p><p class="group-label">On the other computer: type the code</p><div class="actions"><button class="btn btn-primary" id="check-pair">I typed it on the other computer</button><button class="btn btn-quiet" id="have-code">I have a code instead</button></div></div>
+    <form id="pair-form" hidden><p class="group-label">On the other computer</p><label for="code-input" class="visually-hidden">Pairing code</label><p class="sub">Type the 6-digit code shown on your other computer</p><input class="code-input" id="code-input" inputmode="numeric" autocomplete="off" maxlength="15" required placeholder="000 000"><p class="hint">6 numbers, shown on your other computer</p><div class="actions"><button class="btn btn-primary" type="submit">Pair devices</button><button class="btn btn-quiet" type="button" id="show-code">Show a code on this computer</button></div></form>
+    <div class="actions"><button class="btn btn-quiet btn-back" type="button" data-back="welcome">Back</button></div>
   </section>
   <section id="preview" class="state" hidden>
     <p class="steps" id="preview-step" hidden><span>Step 2 of 3</span></p>
@@ -82,6 +86,91 @@
     <label class="group-label" for="target">To</label><select id="target"></select>
     <p class="hint" id="local-hint"></p><div class="spacer"></div>
     <div class="actions"><button class="btn btn-primary" id="local-preview">Continue</button></div>
+  </section>
+  <section id="file-export" class="state" hidden>
+    <div data-file-state="pick">
+      <h1 class="title at-top">Move it to a file</h1>
+      <p class="sub">Pick one profile. It becomes one sealed file you carry to the other computer yourself. No pairing, no code.</p>
+      <div id="export-profiles"></div>
+      <p class="group-label">Save the file in</p>
+      <div class="options"><button class="option" type="button" id="export-folder"><span class="label"><b id="export-folder-name">Choose a folder</b><small id="export-folder-path"></small></span><span class="route-link">Change</span></button></div>
+      <div class="spacer"></div>
+      <div class="actions"><button class="btn btn-primary" type="button" id="export-continue" disabled>Continue</button><button class="btn btn-quiet btn-back" type="button" data-back="welcome">Back</button></div>
+    </div>
+    <div data-file-state="password" hidden>
+      <h1 class="title at-top">Set a password</h1>
+      <p class="sub" id="export-password-sub"></p>
+      <label class="group-label" for="export-password">Password for this file</label>
+      <input class="password-input" id="export-password" type="password" autocomplete="new-password" placeholder="Type a password">
+      <p class="note">You will type this password on the other computer to open the file.</p>
+      <p class="note">If you lose it, the file cannot be opened. There is no reset, and nobody can recover it.</p>
+      <div class="spacer"></div>
+      <div class="actions"><button class="btn btn-primary" type="button" id="export-password-continue" disabled>Continue</button><button class="btn btn-quiet btn-back" type="button" data-back="export-pick">Back</button></div>
+    </div>
+    <div data-file-state="confirm" hidden>
+      <h1 class="title at-top">Check where it lands</h1>
+      <p class="sub" id="export-confirm-sub"></p>
+      <div class="card rows" id="export-dest"></div>
+      <p class="group-label">What goes in</p>
+      <div class="card rows" id="export-counts"></div>
+      <p class="note">The file goes to this folder and nowhere else. Wrong folder? Go back and change it.</p>
+      <div class="spacer"></div>
+      <div class="actions"><button class="btn btn-primary" type="button" id="export-seal">Seal it into this file</button><button class="btn btn-quiet btn-back" type="button" data-back="export-password">Back</button></div>
+    </div>
+    <div data-file-state="sealing" hidden>
+      <div class="stage"><div class="lemur" data-mode="dance"></div></div>
+      <h1 class="title">Sealing your file</h1>
+      <p class="sub" id="export-sealing-line" role="status">Getting started</p>
+      <p class="note" id="export-sealing-note"></p>
+    </div>
+    <div data-file-state="done" hidden>
+      <div class="stage short"><div class="lemur" data-mode="still"></div></div>
+      <span class="badge-ok">Sealed</span>
+      <h1 class="title">Your file is ready</h1>
+      <div class="card rows" id="export-done-card"></div>
+      <p class="sub">Take this file to the other computer and open it with Move It. Type the password you set here to open it.</p>
+      <div class="actions"><button class="btn btn-primary" type="button" id="export-done-button">Done</button><button class="btn btn-quiet" type="button" id="export-show-file">Show the file</button></div>
+    </div>
+  </section>
+  <section id="file-import" class="state" hidden>
+    <div data-file-state="found">
+      <h1 class="title at-top">Open this Move It file?</h1>
+      <p class="sub">It holds one browser profile, sealed. The file says what is inside, even if someone renamed it.</p>
+      <div class="card rows" id="import-identity"></div>
+      <p class="group-label">Bring it into</p>
+      <div class="options" id="import-targets" role="radiogroup" aria-label="Bring it into"></div>
+      <p class="note">Profiles already on this computer stay as they are. Nothing is replaced.</p>
+      <div class="actions"><button class="btn btn-primary" type="button" id="import-continue" disabled>Continue</button><button class="btn btn-quiet btn-back" type="button" data-back="welcome">Cancel</button></div>
+    </div>
+    <div data-file-state="password" hidden>
+      <h1 class="title at-top">Type the file password</h1>
+      <p class="sub" id="import-password-sub"></p>
+      <label class="group-label" for="import-password">Password</label>
+      <input class="password-input" id="import-password" type="password" autocomplete="current-password" placeholder="Type the password">
+      <p class="hint password-error" id="import-password-error" hidden>That password does not open this file. Try again.</p>
+      <p class="note">The file stays sealed until the password opens it.</p>
+      <div class="spacer"></div>
+      <div class="actions"><button class="btn btn-primary" type="button" id="import-unlock" disabled>Open the file</button><button class="btn btn-quiet btn-back" type="button" data-back="import-found">Back</button></div>
+    </div>
+    <div data-file-state="confirm" hidden>
+      <h1 class="title at-top">Ready to bring it in</h1>
+      <div class="card rows" id="import-confirm-card"></div>
+      <p class="note" id="import-backup-note"></p>
+      <div class="spacer"></div>
+      <div class="actions"><button class="btn btn-primary" type="button" id="import-bring">Bring it in</button><button class="btn btn-quiet btn-back" type="button" data-back="import-password">Back</button><button class="btn btn-quiet btn-back" type="button" data-back="welcome">Cancel</button></div>
+    </div>
+    <div data-file-state="bringing" hidden>
+      <div class="stage"><div class="lemur" data-mode="dance"></div></div>
+      <h1 class="title">Bringing it in</h1>
+      <p class="sub" id="import-bringing-line" role="status">Getting started</p>
+      <p class="note" id="import-bringing-note"></p>
+    </div>
+    <div data-file-state="done" hidden>
+      <div class="stage"><div class="lemur" data-mode="still"></div></div>
+      <h1 class="title">It is in</h1>
+      <p class="sub" id="import-done-sub"></p>
+      <div class="actions"><button class="btn btn-primary" type="button" id="import-done-button">Done</button></div>
+    </div>
   </section>
   <section id="moving" class="state" hidden>
     <div class="stage"><div class="lemur" data-mode="dance"></div></div><h1 class="title">Moving your things</h1><p class="sub" id="moving-line" role="status">Getting started</p><p class="note">Keep both browsers closed for a moment.</p>

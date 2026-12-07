@@ -41,7 +41,7 @@ async function mock(page, paired = false) {
 }
 test('welcome, home and version use the native contract', async ({ page }) => {
   await mock(page); await page.goto('/');
-  await page.getByRole('button', { name: 'Move to another computer' }).click();
+  await page.getByRole('button', { name: /Send to another computer/ }).click();
   await expect(page.locator('#home')).toBeVisible(); await expect(page.locator('#home [data-version]')).toHaveText('Move It v0.1.0');
   await page.getByRole('button', { name: 'About', exact: true }).click();
   await expect(page.locator('#about [data-version]')).toHaveText('Move It v0.1.0');

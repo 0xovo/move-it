@@ -39,11 +39,13 @@ async function mock(page, paired = true) {
   }, { paired });
 }
 
-test('welcome shows two movement choices', async ({ page }) => {
+test('welcome shows four movement choices', async ({ page }) => {
   await mock(page, false);
   await page.goto('/');
-  await expect(page.getByRole('button', { name: /Move to another computer/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Move between browsers/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Send to another computer/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Move it to a file/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Open a Move It file/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Move on this device/ })).toBeVisible();
 });
 
 test('move sends optional kinds to the backend', async ({ page }) => {
