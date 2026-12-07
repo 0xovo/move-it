@@ -44,7 +44,7 @@ Move It transfers supported browser data between your devices: cookies, saved pa
 
 <table>
 <tr>
-<td width="33%"><img src="docs/img/icons/move.svg" width="44" alt=""><br><b>Move once</b><br>New laptop, new machine, Linux to Windows. Pair the two and move the supported data in one go.</td>
+<td width="33%"><img src="docs/img/icons/move.svg" width="44" alt=""><br><b>Move once</b><br>New laptop, new machine, Linux to Windows. Pair the two and move the supported data in one go, or save one profile as a single .moveit file, carry it yourself, and open it on the other device with a password you set. No pairing needed for the file.</td>
 <td width="33%"><img src="docs/img/icons/sync.svg" width="44" alt=""><br><b>Keep in sync</b><br>Run another move to merge newer data. Automatic sign-in and sign-out scheduling is not part of the first release.</td>
 <td width="33%"><img src="docs/img/icons/swap.svg" width="44" alt=""><br><b>Switch browsers</b><br>Already on the machine you want? Move straight from one browser to another, Brave to Chrome, no pairing.</td>
 </tr>
@@ -81,6 +81,17 @@ approval from the user. One more fix shipped in v0.1.1:
 same-device moves in v0.1.0 wrote cookies and logins under a fallback
 key instead of the destination browser's key. v0.1.1 seals them under
 the destination key, and registers moved extensions on that path too.
+
+New in v0.1.2: a file transport mode. "Move it to a file" seals one
+profile into a single .moveit file, named for the profile and its
+browser, protected by a password you set when you export it. Carry the
+file however you like (a shared folder, a USB stick, a dual boot
+partition) and open it on the other device: it lands as its own new
+profile, with the usual backup and undo. The file names itself from a
+header inside it, so a renamed file still says what it holds. v0.1.2
+also fixes the folder choice: a folder you pick is the folder the box
+lands in, and if Move It cannot use it, the move stops and says why
+instead of landing somewhere else.
 
 | Browser | Linux | Windows | macOS |
 |---|---|---|---|
