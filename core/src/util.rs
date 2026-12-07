@@ -110,12 +110,25 @@ pub(crate) fn publish_no_replace(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(e);
     }
     let linked = std::fs::hard_link(&tmp, path);
-    let _ = std::fs::remove_file(&tmp);
     if let Err(e) = linked {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&tmp);
             return Err(Error::Io(format!("{} already exists", path.display())));
         }
-        return Err(io_err(e));
+        if !link_not_supported(&e) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io_err(e));
+        }
+        // The filesystem cannot hard-link (FAT32/exFAT USB sticks, many
+        // SMB shares): fall back to writing the target itself with
+        // create_new, so the create is still the no-replace check and
+        // there is still no rename (a rename would replace). Any other
+        // link error refuses above; there is no rename fallback, ever.
+        let copied = publish_via_copy(&tmp, path);
+        let _ = std::fs::remove_file(&tmp);
+        copied?;
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
     #[cfg(unix)]
     {
@@ -124,6 +137,55 @@ pub(crate) fn publish_no_replace(path: &Path, bytes: &[u8]) -> Result<()> {
                 let _ = d.sync_all();
             }
         }
+    }
+    Ok(())
+}
+
+/// Whether a hard-link failure means this filesystem does not support
+/// hard links (EPERM, EXDEV, EOPNOTSUPP, or the platform equivalent),
+/// as opposed to a real refusal the caller must see.
+fn link_not_supported(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::Unsupported
+        || e.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return true;
+    }
+    // EPERM=1, EXDEV=18, EACCES=13 (may surface as the link being
+    // forbidden), EOPNOTSUPP=95 on Linux / 102 on macOS, and the
+    // Windows ERROR_NOT_SAME_DEVICE=17 / ERROR_NOT_SUPPORTED=50.
+    matches!(e.raw_os_error(), Some(1) | Some(13) | Some(17) | Some(18) | Some(50) | Some(95) | Some(102))
+}
+
+/// The no-hard-link fallback for [`publish_no_replace`]: copy the temp
+/// file's bytes into the target itself, opened with create_new
+/// (O_EXCL), so the create is the no-replace check. An existing target
+/// fails that open with AlreadyExists and maps to the same refusal as
+/// the link path; a copy that fails partway removes the target it
+/// created, so no torn file is left behind.
+pub(crate) fn publish_via_copy(tmp: &Path, path: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut src = std::fs::File::open(tmp).map_err(io_err)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut dst = opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::Io(format!("{} already exists", path.display()))
+        } else {
+            io_err(e)
+        }
+    })?;
+    let copied = std::io::copy(&mut src, &mut dst)
+        .and_then(|_| dst.flush())
+        .and_then(|_| dst.sync_all());
+    if let Err(e) = copied {
+        drop(dst);
+        let _ = std::fs::remove_file(path);
+        return Err(io_err(e));
     }
     Ok(())
 }
@@ -148,5 +210,37 @@ mod tests {
         assert!(format!("{err}").contains("already exists"), "{err}");
         assert_eq!(std::fs::read(&target).unwrap(), b"first");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "temp file must be cleaned up");
+    }
+
+    #[test]
+    fn publish_via_copy_refuses_an_existing_target_and_writes_exact_bytes() {
+        // Regression (attack pass 3, P2): the O_EXCL fallback used when
+        // hard links are unsupported (FAT32/exFAT/SMB). Exercised
+        // directly here because a link-capable test filesystem cannot
+        // reach it through publish_no_replace.
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("tmp.bin");
+        std::fs::write(&tmp, b"exact bytes \x00\xff").unwrap();
+        let target = dir.path().join("work-brave.moveit");
+        publish_via_copy(&tmp, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"exact bytes \x00\xff");
+        let err = publish_via_copy(&tmp, &target).unwrap_err();
+        assert!(format!("{err}").contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"exact bytes \x00\xff", "existing target must be untouched");
+    }
+
+    #[test]
+    fn link_not_supported_classifies_filesystem_errors() {
+        let from_raw = |code: i32| std::io::Error::from_raw_os_error(code);
+        #[cfg(unix)]
+        {
+            assert!(link_not_supported(&from_raw(1)), "EPERM");
+            assert!(link_not_supported(&from_raw(18)), "EXDEV");
+            assert!(link_not_supported(&from_raw(95)), "EOPNOTSUPP");
+            assert!(!link_not_supported(&from_raw(28)), "ENOSPC must refuse, not fall back");
+            assert!(!link_not_supported(&from_raw(2)), "ENOENT must refuse, not fall back");
+        }
+        let exists = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        assert!(!link_not_supported(&exists));
     }
 }
