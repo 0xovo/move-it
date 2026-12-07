@@ -54,7 +54,7 @@ test('export flow seals one profile into the shown file and folder', async ({ pa
   const call = await page.evaluate(() => window.calls.find(c => c.name === 'export_moveit_file'));
   expect(call.args).toMatchObject({ browser: 'brave', slot: 'Default', folder: '/mnt/install/moveit-box', password: 'hunter2' });
   await page.getByRole('button', { name: 'Show the file' }).click();
-  expect(await page.evaluate(() => window.calls.some(c => c.name === 'reveal_file' && c.args.path === '/mnt/install/moveit-box'))).toBe(true);
+  expect(await page.evaluate(() => window.calls.some(c => c.name === 'reveal_file' && c.args.path === '/mnt/install/moveit-box/work-brave.moveit'))).toBe(true);
 });
 
 test('import flow reads the file identity, refuses a wrong password, then brings it in', async ({ page }) => {
