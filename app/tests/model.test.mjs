@@ -151,6 +151,28 @@ test('display path and file name follow the rust slug and separator rules', () =
   assert.equal(moveitFileName('x'.repeat(5000), 'Brave'), `${'x'.repeat(64)}-brave.moveit`);
 });
 
+test('slug parity table matches the rust slug (attack pass 2 regression)', () => {
+  const cases = [
+    [['', 'brave'], 'profile-brave.moveit'],
+    [['Work', ''], 'work-profile.moveit'],
+    [['', ''], 'profile-profile.moveit'],
+    [['İ', 'brave'], 'profile-brave.moveit'],
+    [['\u212A', 'brave'], 'profile-brave.moveit'],
+    [['العمل', 'brave'], 'profile-brave.moveit'],
+    [['Café', 'brave'], 'caf-brave.moveit'],
+    [['Work', 'brave'], 'work-brave.moveit'],
+  ];
+  for (const [[p, b], want] of cases) assert.equal(moveitFileName(p, b), want, `(${p}, ${b})`);
+});
+
+test('windows places match case-insensitively, posix places do not (attack pass 2 regression)', () => {
+  assert.equal(placeMatchesChoice('C:\\Users\\x\\Move It', 'c:\\Users\\x'), true);
+  assert.equal(placeMatchesChoice('c:\\Users\\x\\Move It', 'C:\\Users\\x'), true);
+  assert.equal(placeMatchesChoice('C:\\Users\\x', 'c:\\users\\X'), true);
+  assert.equal(placeMatchesChoice('/a/b', '/A/B'), false);
+  assert.equal(placeMatchesChoice('/a/b/Move It', '/A/B'), false);
+});
+
 test('only a password refusal reads as a wrong password', () => {
   assert.equal(isWrongPasswordError(new Error('That password does not open this file')), true);
   assert.equal(isWrongPasswordError('wrong password'), true);

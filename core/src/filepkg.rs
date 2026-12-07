@@ -516,6 +516,26 @@ mod tests {
     }
 
     #[test]
+    fn slug_parity_table_matches_the_js_slug() {
+        // Regression (attack pass 2, P3): Rust and JS must produce the
+        // identical name for every row of this table, character for
+        // character. The same table is asserted in app/tests/model.test.mjs.
+        let cases: [((&str, &str), &str); 8] = [
+            (("", "brave"), "profile-brave.moveit"),
+            (("Work", ""), "work-profile.moveit"),
+            (("", ""), "profile-profile.moveit"),
+            (("İ", "brave"), "profile-brave.moveit"),
+            (("\u{212A}", "brave"), "profile-brave.moveit"),
+            (("العمل", "brave"), "profile-brave.moveit"),
+            (("Café", "brave"), "caf-brave.moveit"),
+            (("Work", "brave"), "work-brave.moveit"),
+        ];
+        for ((profile, browser), want) in cases {
+            assert_eq!(file_name(profile, browser), want, "({profile:?}, {browser:?})");
+        }
+    }
+
+    #[test]
     fn slug_is_ascii_and_bounded_like_the_js_slug() {
         // Regression (attack P3): Rust kept Unicode letters, JS stripped
         // them, so the confirm screen promised a name Rust never wrote.

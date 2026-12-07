@@ -182,16 +182,37 @@ export function skipLines(report) {
   return lines;
 }
 
-/** The slug one name contributes to a .moveit file name: lowercased, every
- * run of non letters/digits becomes one dash, no leading or trailing dash. */
+/** The slug one name contributes to a .moveit file name, exactly the Rust
+ * rule in core/src/filepkg.rs, character for character: walk the chars;
+ * ASCII-lowercase only (A-Z becomes a-z, nothing else is case-folded, so
+ * NOT String.toLowerCase, which Unicode-folds İ and the Kelvin sign);
+ * keep [a-z0-9]; every run of other chars becomes one "-"; trim "-" from
+ * both ends; an empty result is "profile"; bound to 64 chars, then trim
+ * any trailing "-" again. */
 export function fileNameSlug(value) {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/g, '');
+  let out = '';
+  let dash = false;
+  for (const c of String(value || '')) {
+    const code = c.codePointAt(0);
+    const isDigit = code >= 48 && code <= 57;
+    const isUpper = code >= 65 && code <= 90;
+    const isLower = code >= 97 && code <= 122;
+    if (isDigit || isUpper || isLower) {
+      if (dash && out) out += '-';
+      dash = false;
+      out += isUpper ? String.fromCharCode(code + 32) : c;
+    } else {
+      dash = true;
+    }
+  }
+  if (out.length > 64) out = out.slice(0, 64).replace(/-+$/g, '');
+  return out || 'profile';
 }
 
-/** The file name an export lands under: <profile>-<browser>.moveit. */
+/** The file name an export lands under: <profile>-<browser>.moveit.
+ * Both segments are always present (an empty segment slugs to "profile"). */
 export function moveitFileName(profileName, browserName) {
-  const parts = [fileNameSlug(profileName), fileNameSlug(browserName)].filter(Boolean);
-  return `${parts.join('-') || 'profile'}.moveit`;
+  return `${fileNameSlug(profileName)}-${fileNameSlug(browserName)}.moveit`;
 }
 
 /** Join a folder and a file name for display, without doubling the slash.
@@ -212,8 +233,16 @@ const normPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
  * chosen folder was not applied and the move must stop, not reroute. */
 export function placeMatchesChoice(place, chosen) {
   if (!place || !chosen) return false;
-  const p = normPath(place), c = normPath(chosen);
-  return p === c || p === `${c}/Move It`;
+  // Windows-style paths (a backslash anywhere, or a drive-letter prefix)
+  // live on a case-insensitive filesystem, so compare them
+  // case-insensitively after separator normalisation; POSIX paths stay
+  // case-sensitive.
+  const rawP = String(place), rawC = String(chosen);
+  const windows = /\\/.test(rawP) || /\\/.test(rawC)
+    || /^[A-Za-z]:/.test(rawP) || /^[A-Za-z]:/.test(rawC);
+  let p = normPath(place), c = normPath(chosen);
+  if (windows) { p = p.toLowerCase(); c = c.toLowerCase(); }
+  return p === c || p === c + (windows ? '/move it' : '/Move It');
 }
 
 /** The plain line that stops a move when the chosen folder was not applied. */
