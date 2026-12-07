@@ -274,10 +274,40 @@ impl FolderPipe {
         // stop the move here, with the picked folder named, never surface
         // later as a box that landed somewhere else or a move that failed
         // halfway. Probe with a throwaway file, and take it away again.
-        let probe = place.join(format!(".moveit-write-probe-{}", std::process::id()));
-        let probed = std::fs::write(&probe, b"moveit").and_then(|()| std::fs::remove_file(&probe));
+        // Unpredictable name, created with O_EXCL: a pre-existing file or a
+        // planted symlink at the probe path is refused, never followed or
+        // truncated (the discipline extstate::check_way uses for links).
+        let mut probed: std::result::Result<(), std::io::Error> = Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "no probe attempted",
+        ));
+        for _ in 0..8 {
+            let mut rnd = [0u8; 16];
+            if getrandom::getrandom(&mut rnd).is_err() {
+                probed = Err(std::io::Error::new(std::io::ErrorKind::Other, "no randomness"));
+                break;
+            }
+            let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+            let probe = place.join(format!(".moveit-write-probe-{hex}"));
+            if std::fs::symlink_metadata(&probe).is_ok() {
+                continue;
+            }
+            probed = (|| {
+                use std::io::Write as _;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&probe)?;
+                let r = f.write_all(b"moveit");
+                drop(f);
+                let _ = std::fs::remove_file(&probe);
+                r
+            })();
+            if probed.as_ref().map_err(|e| e.kind()) != Err(std::io::ErrorKind::AlreadyExists) {
+                break;
+            }
+        }
         if let Err(e) = probed {
-            let _ = std::fs::remove_file(&probe);
             return Err(Error::Refused(format!(
                 "Move It cannot write to the folder you picked ({}): {e}; pick a folder this device can write to",
                 chosen.display()
@@ -458,6 +488,36 @@ mod tests {
         assert_eq!(p.boxes().unwrap().len(), 1);
         assert!(p.place().join("unrelated.json").exists());
         assert!(p.place().join("README.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_never_follows_a_planted_symlink_or_truncates_a_victim() {
+        // Regression (attack P1): the old pid-predictable probe name let a
+        // planted symlink at that exact path redirect fs::write into a
+        // victim file, truncating it. Every plausible predictable name is
+        // planted here; the victim must survive byte for byte.
+        let t = tempfile::tempdir().unwrap();
+        let place = t.path().join(FOLDER_NAME);
+        std::fs::create_dir(&place).unwrap();
+        let victim = t.path().join("victim.txt");
+        std::fs::write(&victim, b"IMPORTANT DATA LONGER THAN SIX BYTES").unwrap();
+        for name in [
+            format!(".moveit-write-probe-{}", std::process::id()),
+            ".moveit-write-probe".to_string(),
+            ".moveit-write-probe-0".to_string(),
+        ] {
+            let _ = std::os::unix::fs::symlink(&victim, place.join(name));
+        }
+        let p = FolderPipe::new(t.path()).unwrap();
+        assert_eq!(p.place(), place.as_path());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"IMPORTANT DATA LONGER THAN SIX BYTES");
+        // No probe file is left behind.
+        assert!(std::fs::read_dir(&place)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().starts_with(".moveit-write-probe-")
+                || e.path().is_symlink()));
     }
 
     #[test]
