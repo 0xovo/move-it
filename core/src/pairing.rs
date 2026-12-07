@@ -33,8 +33,8 @@ pub const OFFER_FILE: &str = "moveit-pairing.json";
 pub const PAIRED_FILE: &str = "moveit-paired.json";
 pub const OFFER_TTL_SECS: u64 = 600;
 pub const MAX_TRIES: u32 = 10;
-const KDF_MIB: u32 = 64;
-const KDF_PASSES: u32 = 3;
+pub(crate) const KDF_MIB: u32 = 64;
+pub(crate) const KDF_PASSES: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Offer {
@@ -92,10 +92,18 @@ pub fn display_code(code: &str) -> String {
 }
 
 fn stretch(code: &str, salt: &[u8], m_kib: u32, t: u32) -> Result<[u8; 32]> {
+    stretch_secret(normalise_code(code).as_bytes(), salt, m_kib, t)
+}
+
+/// Stretch a secret into a 32-byte key with Argon2id: the one place the KDF
+/// runs, so every secret pays the same cost. Callers hand over the exact
+/// bytes to stretch (a pairing code is normalised first; a file password is
+/// taken exactly as typed, never normalised).
+pub(crate) fn stretch_secret(secret: &[u8], salt: &[u8], m_kib: u32, t: u32) -> Result<[u8; 32]> {
     let params = Params::new(m_kib, t, 1, Some(32)).map_err(|e| Error::Io(format!("kdf params: {e}")))?;
     let mut out = [0u8; 32];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(normalise_code(code).as_bytes(), salt, &mut out)
+        .hash_password_into(secret, salt, &mut out)
         .map_err(|e| Error::Io(format!("kdf: {e}")))?;
     Ok(out)
 }

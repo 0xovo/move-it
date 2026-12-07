@@ -47,6 +47,12 @@ impl SyncKey {
         SyncKey(bytes)
     }
 
+    /// The raw key bytes, for wrapping the key itself (the .moveit file key).
+    /// Crate-internal only; the key still never leaves the crate or a log.
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     pub fn generate() -> Result<Self> {
         let mut k = [0u8; 32];
         getrandom::getrandom(&mut k).map_err(|e| Error::Io(format!("no randomness: {e}")))?;
